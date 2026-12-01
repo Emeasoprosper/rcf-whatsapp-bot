@@ -1,4 +1,4 @@
-import makeWASocket, { DisconnectReason, downloadMediaMessage } from '@whiskeysockets/baileys'
+import makeWASocket, { DisconnectReason, downloadMediaMessage, fetchLatestWaWebVersion } from '@whiskeysockets/baileys'
 import QRCode from 'qrcode'
 import pino from 'pino'
 import fs from 'node:fs'
@@ -27,6 +27,22 @@ import { visualKind, readVisual } from './visuals.js'
 
 const QR_FILE = 'qr.png'
 const GROUP_REFRESH_MS = 60 * 1000
+
+let waVersionPromise
+
+async function getWaVersion() {
+  if (!waVersionPromise) {
+    waVersionPromise = fetchLatestWaWebVersion({ signal: AbortSignal.timeout(10000) }).then(({ version, isLatest, error }) => {
+      if (isLatest) {
+        console.log(`Using latest WhatsApp Web version ${version.join('.')}`)
+      } else {
+        console.warn(`Could not fetch latest WhatsApp Web version${error?.message ? `: ${error.message}` : ''}; using bundled Baileys version ${version.join('.')}`)
+      }
+      return version
+    })
+  }
+  return waVersionPromise
+}
 
 const announcedGroups = new Set()
 // 🙏 on prayers during a session, at most this often per group, so it reads
@@ -527,9 +543,10 @@ async function onMessage(sock, m) {
 
 async function start() {
   setStatus('connecting')
+  const version = await getWaVersion()
   const auth = await loadAuth()
   // Messages with one library book link show its cover as the link preview.
-  const sock = addBookPreviews(makeWASocket({ auth: auth.state, logger: pino({ level: 'silent' }) }))
+  const sock = addBookPreviews(makeWASocket({ auth: auth.state, version, logger: pino({ level: 'silent' }) }))
   activeSock = sock
   currentSock = null
 
@@ -585,7 +602,9 @@ async function start() {
       }
       setStatus('connecting')
       const delay = code === DisconnectReason.restartRequired ? 0 : 5000
-      console.log(`Connection closed (code ${code}). Reconnecting...`)
+      const reason = lastDisconnect?.error?.output?.payload?.message || lastDisconnect?.error?.message || 'unknown reason'
+      const location = lastDisconnect?.error?.data?.location
+      console.log(`Connection closed (code ${code ?? 'unknown'}, reason ${reason}${location ? `, location ${location}` : ''}). Reconnecting...`)
       setTimeout(start, delay)
     }
   })
