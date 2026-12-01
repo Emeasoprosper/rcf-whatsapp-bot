@@ -9,13 +9,17 @@ const HEARTBEAT_MS = 30 * 1000
 let current = { state: 'connecting' }
 let onRelink = null
 let warned = false
+let relinkHandled = false
 
 async function push() {
   if (!config.botApiKey) return
   try {
     const { relink } = await botApi('/status', { method: 'POST', body: current })
     warned = false
-    if (relink && current.state === 'online' && onRelink) onRelink()
+    if (!relink) relinkHandled = false
+    if (relink && !relinkHandled && onRelink && (current.state === 'online' || current.state === 'connecting')) {
+      relinkHandled = await onRelink()
+    }
   } catch (err) {
     if (!warned) console.error('Could not reach the backend for status updates:', err.message)
     warned = true
@@ -34,7 +38,7 @@ export function currentStatus() {
 
 let started = false
 
-// relinkHandler runs when a superadmin taps "Link a different number".
+// relinkHandler runs when a superadmin requests a fresh QR code.
 export function startHeartbeat(relinkHandler) {
   onRelink = relinkHandler
   if (started) return

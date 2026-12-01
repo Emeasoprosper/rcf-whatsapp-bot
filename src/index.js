@@ -34,6 +34,8 @@ const announcedGroups = new Set()
 const PRAYER_REACT_GAP_MS = 30 * 1000
 const lastPrayerReact = new Map()
 let currentSock = null
+let activeSock = null
+let relinkSock = null
 
 const bareId = (jid) => String(jid || '').split('@')[0].split(':')[0]
 const botIds = (sock) => [sock.user?.id, sock.user?.lid].filter(Boolean).map(bareId)
@@ -528,6 +530,7 @@ async function start() {
   const auth = await loadAuth()
   // Messages with one library book link show its cover as the link preview.
   const sock = addBookPreviews(makeWASocket({ auth: auth.state, logger: pino({ level: 'silent' }) }))
+  activeSock = sock
   currentSock = null
 
   sock.ev.on('creds.update', auth.saveCreds)
@@ -561,7 +564,16 @@ async function start() {
     }
 
     if (connection === 'close') {
+      if (activeSock === sock) activeSock = null
       currentSock = null
+      if (relinkSock === sock) {
+        relinkSock = null
+        console.log('Fresh QR requested while connecting. Clearing the saved login...')
+        await auth.clear()
+        setStatus('connecting')
+        setTimeout(start, 2000)
+        return
+      }
       const code = lastDisconnect?.error?.output?.statusCode
       if (code === DisconnectReason.loggedOut) {
         // Unlinked from the phone, or a superadmin asked for a new number.
@@ -630,12 +642,17 @@ function cleanUpWhenConnected(jid, tries = 0) {
 whenSettingsChange((jid) => cleanUpWhenConnected(jid))
 
 startHeartbeat(async () => {
-  console.log('A superadmin asked to link a different number. Logging out...')
-  try {
-    await currentSock?.logout()
-  } catch (err) {
-    console.error('Logout failed:', err.message)
+  if (currentSock) {
+    console.log('A superadmin requested a fresh QR. Logging out...')
+    await currentSock.logout()
+    return true
   }
+  if (!activeSock) return false
+  const sock = activeSock
+  relinkSock = sock
+  console.log('A superadmin requested a fresh QR while connecting. Restarting WhatsApp...')
+  await sock.end(new Error('A superadmin requested a fresh QR code'))
+  return true
 })
 setInterval(refreshGroups, GROUP_REFRESH_MS)
 
