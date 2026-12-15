@@ -113,7 +113,7 @@ function contactReply() {
 // tone), as long as it names the creator and doesn't dodge. Otherwise, or
 // when the AI is off or over its limit, one of the ready replies above.
 async function whoMadeAnswer(text, { senderName, history = [], isPrivate = false }) {
-  if (config.geminiApiKey && aiAllowed()) {
+  if ((config.geminiApiKey || config.groqApiKey) && aiAllowed()) {
     aiCount += 1
     try {
       const result = await askAi({ question: stripMentions(text), senderName, history, knowledgeEntries: allKnowledge(), isPrivate })
@@ -286,7 +286,7 @@ export async function maybePrayAlong(groupId) {
 
 // Listening to a voice note is an AI call too, so it counts toward today's limit.
 export function takeAiCall() {
-  if (!config.geminiApiKey || !aiAllowed()) return false
+  if (!(config.geminiApiKey || config.groqApiKey) || !aiAllowed()) return false
   aiCount += 1
   return true
 }

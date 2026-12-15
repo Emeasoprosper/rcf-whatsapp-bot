@@ -14,6 +14,10 @@ export const config = {
   // Copy the GEMINI_MODEL value from your Render backend env to be safe.
   geminiModel: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
   visionModel: process.env.VISION_MODEL || 'gemini-3.5-flash', // watches stickers and GIFs
+  // Backup brain for when Gemini can't answer (see groq.js). Empty = off.
+  groqApiKey: (process.env.GROQ_API_KEY || '').trim(),
+  groqModels: (process.env.GROQ_MODELS || 'openai/gpt-oss-120b,llama-3.3-70b-versatile,openai/gpt-oss-20b').split(',').map((s) => s.trim()).filter(Boolean),
+  groqVoiceModel: process.env.GROQ_VOICE_MODEL || 'whisper-large-v3-turbo',
   // Bro Paul's spoken replies (voice note in, voice note out). The voice is
   // one of Gemini's male voices; switch the replies off from the admin app.
   voiceReplies: process.env.VOICE_REPLIES !== 'false',
