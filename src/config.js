@@ -80,6 +80,8 @@ export const config = {
   // these Lagos hours, so nobody gets pinged at night.
   activeFromHour: num(process.env.ACTIVE_FROM_HOUR, 7),
   activeToHour: num(process.env.ACTIVE_TO_HOUR, 21),
+  // Offline for chat outside those hours too, answering in the morning (night.js).
+  nightOff: process.env.NIGHT_OFF !== 'false',
   libraryHod: process.env.LIBRARY_HOD || 'HOD for Library',
   botName: 'Bro Paul',
   creatorName: process.env.CREATOR_NAME || 'Emeaso Prosper',

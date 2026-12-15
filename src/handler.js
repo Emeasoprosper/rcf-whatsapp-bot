@@ -6,6 +6,7 @@ import { logActivity } from './activity.js'
 import { askAi, askChimeIn, askPrayer, askRequestItems } from './ai.js'
 import { getContact, updateContact, learnFromReply } from './contacts.js'
 import { activity, recentChat, inPrayer } from './chatMemory.js'
+import { closingTime, isNightLine, isWindingDown, promise } from './night.js'
 import { liveFacts } from './liveSettings.js'
 import { groupSettings, studyTipOn } from './groups.js'
 import { parseLevelRequest, levelLabel, findCoursesAtLevel, formatItems, courseMenu, rememberMenu, hasPendingMenu, answerMenu } from './levelSearch.js'
@@ -709,7 +710,7 @@ const TIRED_LINES = [
   "My voice don finish for today 😂 Catch me tomorrow! You fit still search the library: ",
 ]
 // He said he couldn't answer: the person is still waiting.
-export const isBusyLine = (text) => BUSY_LINES.includes(text) || TIRED_LINES.some((l) => text.startsWith(l))
+export const isBusyLine = (text) => isNightLine(text) || BUSY_LINES.includes(text) || TIRED_LINES.some((l) => text.startsWith(l))
 const pickLine = (lines) => lines[Math.floor(Math.random() * lines.length)]
 // index.js reads this marker and reacts to the message instead of replying.
 export const REACT_MARKER = /^\[\[react:(.{1,8})\]\]$/u
@@ -795,10 +796,16 @@ async function aiReply(text, { senderName, senderId = '', groupId = null, histor
       revealAi,
       member: known,
       checkBack: isPrivate && CHECK_BACK.test(text.replace(/[’‘]/g, "'")) ? earlierUnanswered(history) : null,
+      closing: isPrivate && !visual && isWindingDown() ? closingTime() : '',
     })
     // Whatever they told him about themselves (name, Sir/Ma, title).
     learnFromReply(senderId, result.member)
     // The AI decided the member is asking for a material: look it up for real.
+    // Too long for tonight: he said he'll do it tomorrow, so it's written down.
+    if (result.type === 'later') {
+      promise(senderId, { text: stripMentions(text), name: known.name || senderName })
+      return result.text
+    }
     if (result.type === 'search' && offering) return offerReply(isPrivate)
     if (result.type === 'search') return await resourceReply(result.query, senderId, audience, { name: senderName, groupId, asked: text })
     // "Generate notes for …": the library's AI writes them.
@@ -813,6 +820,13 @@ async function aiReply(text, { senderName, senderId = '', groupId = null, histor
     console.error('AI reply failed after retries:', err.message)
     return withoutAi()
   }
+}
+
+// A book or past question someone asked for at night: looked up for real in
+// the morning. null when the message isn't clearly asking for one.
+export async function lateMaterial(text, senderId, name) {
+  if (!looksLikeResourceRequest(text, { tagged: true }) && !looksLikeLevelRequest(text, { tagged: true })) return null
+  return resourceReply(text, senderId, 'campus', { name })
 }
 
 const lastChimeAt = new Map()

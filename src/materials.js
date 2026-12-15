@@ -132,6 +132,8 @@ function addToLibrary(b, { files, caption, label, confirmed = false, message = n
     .finally(() => finish(b))
 }
 
+const pick = (list) => list[Math.floor(Math.random() * list.length)]
+const thanksOpening = (name) => pick([`Thank you so much ${name} 🙏❤️`, `Ahh thank you ${name} 🙏❤️`, `${name}, thank you so much 🙏`])
 const bulletList = (names) => names.map((n) => `• *${n}*`).join('\n')
 
 function listItems(items) {
@@ -196,7 +198,7 @@ async function report(b) {
   const added = fresh.filter((r) => r.status !== 'duplicate')
   const had = fresh.filter((r) => r.status === 'duplicate')
   const lines = []
-  if (fresh.length) lines.push(`Thank you so much, ${name}! 🙏❤️ ${outcome(added)}`.trim())
+  if (fresh.length) lines.push(`${thanksOpening(name)} ${outcome(added)}`.trim())
   if (had.length) lines.push(alreadyHave(b, had))
   if (told) lines.push(`${told === 1 ? 'Someone was' : `${told} people were`} waiting for this, and I've let them know 🎉`)
   if (failed.length) lines.push(`${fresh.length ? '' : `Thank you, ${name}! 🙏 `}${failed.length === 1 ? "This one didn't go through" : "These ones didn't go through"}, please send again in a little while:\n${bulletList(failed)}`)
@@ -216,7 +218,7 @@ async function report(b) {
   } else if (b.finished && b.all.length) {
     return summary(b, failed, had)
   } else if (fresh.length) {
-    lines.push('Is there any other one? 😊')
+    lines.push(pick(['Is there any other one? 😊', 'Any other one? 😊', 'You get any other one? 😊']))
     b.asked = true
   }
   await say(b, lines.join('\n\n'))
@@ -335,7 +337,7 @@ export async function completePendingMaterial(sock, jid, text, { senderId, sende
       return true
     }
     if (t.includes('?') || t.length > 120) return false
-    if (!ACADEMIC.test(t) && !/^\W*(yes|yeah|yea|yep|sure|ok(ay)?)\b|\bbooks?\b/i.test(t)) return false
+    if (!ACADEMIC.test(t) && !/^\W*(yes|yeah|yea|yep|sure|ok(ay)?)\b|\bbooks?\b|\b(upload|add)\b/i.test(t)) return false
     heard()
     const items = b.held
     b.held = []
@@ -349,6 +351,12 @@ export async function completePendingMaterial(sock, jid, text, { senderId, sende
     return true
   }
 
+  // "Upload the above", "have you added them?" while he's still on it.
+  if (working && t.length <= 70 && !COURSE_CODE.test(t) && /\b(upload(ed)?|add(ed)?|(get|got|receive|received|see|seen)\s+(it|them|the|my))\b/i.test(t)) {
+    heard()
+    await say(b, ['Yeah got them, adding them now 👍', "On it, I'll tell you when they're in", 'Seen them, still adding 👍'][Math.floor(Math.random() * 3)])
+    return true
+  }
   if (done && (b.asked || (working && !/^\W*no+\W*$/i.test(t)))) {
     heard()
     if (!working && b.all.length) await summary(b)

@@ -23,7 +23,8 @@ import { initState, getState, setState } from './state.js'
 import { startLiveSettings } from './liveSettings.js'
 import { startActivityLog, logActivity } from './activity.js'
 import { handleIncomingMaterial, completePendingMaterial, showKnownMaterial } from './materials.js'
-import { catchUpCommand } from './catchup.js'
+import { catchUpCommand, startMorningReplies } from './catchup.js'
+import { dmNightLine, groupNightLine, inDanger, isOffline } from './night.js'
 import { visualKind, readVisual } from './visuals.js'
 
 const QR_FILE = 'qr.png'
@@ -236,6 +237,7 @@ async function onPrivateMessage(sock, m, jid) {
   // Stickers sent to the bot: the owner is teaching the pack. From anyone
   // else (and GIFs), he looks at it and answers it like part of the chat.
   let visualText = ''
+  if (isOffline() && !isStickerTeacher(m, jid) && (msg.stickerMessage || msg.videoMessage?.gifPlayback)) return void remember(jid, { name: m.pushName || '', text: `[sent a ${visualKind(msg)}]` })
   if (msg.stickerMessage || msg.videoMessage?.gifPlayback) {
     if (msg.stickerMessage && isStickerTeacher(m, jid)) return learnFromOwner(sock, m, jid)
     const kind = visualKind(msg)
@@ -254,7 +256,7 @@ async function onPrivateMessage(sock, m, jid) {
   if (!visualText && (await handleIncomingMaterial(sock, m, msg, { jid, isGroup: false, senderId: jid, senderName: m.pushName || '' }))) return
 
   const isVoice = Boolean(msg.audioMessage)
-  if (isVoice) sock.readMessages([m.key]).catch(() => {})
+  if (isVoice && !isOffline()) sock.readMessages([m.key]).catch(() => {})
   let text = visualText || (isVoice ? await voiceText(sock, m, msg, jid) : readText(msg))
   if (!text) return
   if (!isVoice && !visualText) text = await withQuotedVoice(sock, m, jid, text, readContext(msg))
@@ -273,6 +275,16 @@ async function onPrivateMessage(sock, m, jid) {
   const saved = visualText ? `[sent a ${visualKind(msg)}]` : text
   remember(jid, { name: senderName, text: isVoice ? `(voice note) ${text}` : saved })
   logChat({ chatJid: jid, chatName: senderName, senderName, kind: isVoice ? 'voice' : 'text', text: saved })
+
+  // Offline for the night: kept for the morning (night.js). Not marked as read.
+  if (isOffline() && !isStickerTeacher(m, jid) && !inDanger(text, history)) {
+    const line = isThanksOnly(text) ? null : dmNightLine(history)
+    if (line) {
+      await sock.sendMessage(jid, { text: line })
+      remember(jid, { text: line, fromBot: true })
+    }
+    return
+  }
 
   if (isThanksOnly(text)) {
     // Now and then a "thank you" sticker instead of the heart.
@@ -490,6 +502,17 @@ async function onMessage(sock, m) {
         await maybeSendSticker(live, jid, 'celebrate', { chance: 0.6 })
       },
     })
+    return
+  }
+
+  // Offline for the night: he says so once per group to whoever calls him.
+  if (!fromMe && isOffline() && !inDanger(text)) {
+    const called = mentionedBot || repliedToBot || /^\W*bro\s*paul\b/i.test(text)
+    const line = called && !inPrayer(jid) ? groupNightLine(jid) : null
+    if (line) {
+      await sock.sendMessage(jid, { text: line }, { quoted: m })
+      remember(jid, { text: line, fromBot: true })
+    }
     return
   }
 
@@ -717,5 +740,6 @@ await initState()
 await initStickers()
 await startLiveSettings()
 startActivityLog()
+startMorningReplies(() => currentSock)
 startChatLog()
 start()
