@@ -708,6 +708,8 @@ const TIRED_LINES = [
   "I don talk tire for today 😅 Make we continue tomorrow. Meanwhile, the library is open: ",
   "My voice don finish for today 😂 Catch me tomorrow! You fit still search the library: ",
 ]
+// He said he couldn't answer: the person is still waiting.
+export const isBusyLine = (text) => BUSY_LINES.includes(text) || TIRED_LINES.some((l) => text.startsWith(l))
 const pickLine = (lines) => lines[Math.floor(Math.random() * lines.length)]
 // index.js reads this marker and reacts to the message instead of replying.
 export const REACT_MARKER = /^\[\[react:(.{1,8})\]\]$/u
@@ -757,6 +759,18 @@ function memberFor(senderId, extra = {}) {
   return { name: c?.name || '', address: c?.address || '', title: c?.title || '', notes: c?.notes || [], ...extra }
 }
 
+// "Check my previous message": what they said before that he never answered.
+const CHECK_BACK = /\b(check|read|see|look\s+at|answer|reply|respond\s+to)\b.{0,20}\b(previous|earlier|last|old|other|above)\b.{0,12}\b(messages?|msgs?|texts?|chats?|questions?)\b|\b(what\s+i|i)\s+(said|asked|sent|wrote|texted)\s+(you\s+)?(before|earlier|since|above)\b|\byou\s+(didn'?t|never|no|did\s+not|haven'?t)\s+(answer|reply|respond|replied|answered)/i
+
+function earlierUnanswered(history) {
+  const said = []
+  for (const m of [...history].reverse()) {
+    if (m.fromBot && !isBusyLine(m.text)) break
+    if (!m.fromBot) said.unshift(m.text)
+  }
+  return said.slice(-8)
+}
+
 async function aiReply(text, { senderName, senderId = '', groupId = null, history, isPrivate = false, audience = 'campus', praying = false, revealAi = true, member = null }) {
   const visual = /^\[(sticker|GIF|video|photo)\b/.test(text)
   const offering = !visual && isOffer(stripMentions(text))
@@ -780,6 +794,7 @@ async function aiReply(text, { senderName, senderId = '', groupId = null, histor
       praying,
       revealAi,
       member: known,
+      checkBack: isPrivate && CHECK_BACK.test(text.replace(/[’‘]/g, "'")) ? earlierUnanswered(history) : null,
     })
     // Whatever they told him about themselves (name, Sir/Ma, title).
     learnFromReply(senderId, result.member)

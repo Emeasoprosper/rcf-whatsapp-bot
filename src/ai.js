@@ -399,7 +399,7 @@ function takeMemberTag(text) {
 
 // Returns { type: 'reply', text, member? }, { type: 'search', query } or { type: 'contact' }.
 // isPrivate = a one-to-one chat with the bot number instead of a group.
-export async function askAi({ question, senderName = '', history = [], knowledgeEntries = [], isPrivate = false, audience = 'campus', praying = false, revealAi = true, member = null }) {
+export async function askAi({ question, senderName = '', history = [], knowledgeEntries = [], isPrivate = false, audience = 'campus', praying = false, revealAi = true, member = null, checkBack = null }) {
   const info = knowledgeEntries.length
     ? knowledgeEntries.map((e) => `- ${e.title}: ${e.text}`).join('\n')
     : '(none provided)'
@@ -437,6 +437,11 @@ export async function askAi({ question, senderName = '', history = [], knowledge
               `<recent_chat>\n${chat}\n</recent_chat>\n` +
               memberNote(member) +
               emojiNote +
+              (checkBack
+                ? checkBack.length
+                  ? `<earlier_messages>\nThey want you to look at what they said before. You never answered these:\n${checkBack.map((t) => `- ${clean(t, 300)}`).join('\n')}\nSay sorry in a few words for not answering, then really answer what matters in them now. Don't ask what they need.\n</earlier_messages>\n`
+                  : '<earlier_messages>They want you to look at what they said before. Find it in <recent_chat> and answer it, mentioning what it was about. If nothing there fits, ask which message they mean.</earlier_messages>\n'
+                : '') +
               (/^\[(sticker|GIF|video|photo)\b/.test(question)
                 ? '<visual_note>Answer what they are saying, in this chat, as if they typed it. Never mention or describe the sticker, GIF or video. Never invent how or where you learned anything. A reaction or an emoji alone is often the best reply.</visual_note>\n'
                 : '') +
@@ -467,6 +472,48 @@ export async function askAi({ question, senderName = '', history = [], knowledge
     return { type: 'react', emoji: fitting || '👀', member: learned }
   }
   return { type: 'reply', text: reply, member: learned }
+}
+
+// One late reply to someone he never answered, or null when nothing they
+// said needs one. The owner reads it before it's sent (see catchup.js).
+export async function askLateReply({ name = '', said = [], history = [] }) {
+  const text = await callGemini({
+    systemInstruction: {
+      parts: [
+        {
+          text: `${SYSTEM_RULES}${PRIVATE_RULES}
+
+Special task: you never answered this person's messages because of a technical problem on your side. Write ONE message to them now.
+- Start with a short, sincere sorry for the late reply (your own words), then answer what they said, all in one message of 1 to 4 short sentences.
+- If they only greeted you or asked how you are, greet them back warmly.
+- If they asked for a book or material, don't claim it exists: ask if they still need it, and name what they asked for so they can just say yes.
+- Files they sent may not show in <recent_chat>. If they said they'd send some, never say you didn't get them and never ask for them again; just thank them.
+- If they asked why you were only reacting or quiet, be honest: you had a technical problem and it's fixed now.
+- Never use SEARCH, NOTES, CONTACT, REACT or a sticker tag here. No links.
+- If nothing they said needs any reply, write exactly: SKIP
+- Reply with only the message.`,
+        },
+      ],
+    },
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          {
+            text:
+              `<recent_chat>\n${history.map((h) => `${when(h.at)}${clean(h.name, 40)}: ${clean(h.text, 300)}`).join('\n')}\n</recent_chat>\n` +
+              `<reply_language>${replyLanguage(said.map((m) => m.text).join(' '))}</reply_language>\n` +
+              `<member_message from="${clean(name, 40) || 'Member'}">\n${said.slice(-8).map((m) => clean(m.text, 300)).join('\n')}\n</member_message>`,
+          },
+        ],
+      },
+    ],
+    generationConfig: { temperature: 0.6, maxOutputTokens: 500 },
+  })
+  if (/^\W*SKIP\b/i.test(text)) return null
+  const reply = humanTouch(text.replace(/\[sticker:[^\]]*\]/gi, '').replace(/\[\[[^\]]*\]\]/g, ''))
+  if (!reply || /^\s*(SEARCH|NOTES|CONTACT|REACT)\b/m.test(reply)) return "So sorry for the late reply 🙏 I had a technical problem, but I'm fine now. Do you still need what you asked me for?"
+  return reply.slice(0, 900)
 }
 
 let visionRestUntil = 0

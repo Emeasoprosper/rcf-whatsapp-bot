@@ -23,6 +23,7 @@ import { initState, getState, setState } from './state.js'
 import { startLiveSettings } from './liveSettings.js'
 import { startActivityLog, logActivity } from './activity.js'
 import { handleIncomingMaterial, completePendingMaterial, showKnownMaterial } from './materials.js'
+import { catchUpCommand } from './catchup.js'
 import { visualKind, readVisual } from './visuals.js'
 
 const QR_FILE = 'qr.png'
@@ -261,7 +262,7 @@ async function onPrivateMessage(sock, m, jid) {
   if (!isVoice && !visualText && (await completePendingMaterial(sock, jid, text, { senderId: jid, senderName: m.pushName || '' }))) return
 
   if (!isVoice && isStickerTeacher(m, jid)) {
-    const answer = await stickerCommand(text)
+    const answer = (await stickerCommand(text)) || (await catchUpCommand(() => currentSock || sock, jid, text))
     if (answer) return void sock.sendMessage(jid, { text: answer })
   }
 
