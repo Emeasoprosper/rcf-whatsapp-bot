@@ -295,10 +295,46 @@ function stripMentions(text) {
   return text.replace(/@\S+/g, ' ').replace(BOT_NAME, ' ').replace(/\s+/g, ' ').trim()
 }
 
-function looksLikeResourceRequest(text) {
-  const hasCode = new RegExp(COURSE_CODE.source, 'i').test(text)
-  return REQUEST_WORDS.test(text) && (MATERIAL_WORDS.test(text) || hasCode)
+// Someone OFFERING materials ("I have a library of books that I want to
+// share", "let me send you MTH 102 notes"), not asking for any.
+const ASKING = /\b(send\s+(me|us)|give\s+(me|us)|share\s+with\s+(me|us)|i\s+(need|want)\s+(?!to\b)|we\s+need|looking\s+for|searching\s+for|do\s+(you|we|u)\s+have|(any|some)(one|body)\s+(has|have|with|get)|(has|have)\s+any(one|body)|who\s+(has|have|get)|can\s+(i|we)\s+(get|have|find|see)|where\s+(can|do|will)|is\s+there|help\s+me\s+(with|find|get)|find\s+me|get\s+me|i\s+dey\s+find)\b/i
+const GIVING = /\b(i|we|let\s+me)\s*('?ll|'?d|will|want|wan|wanna|would|like|love|can|could|am|'?m|going|have|fit|go|dey|to|just|also|\s)*\s*\b(share|send|sending|sharing|upload|uploading|donate|contribute|submit|drop|add)\b(?!\s+(me|us)\b)/i
+const HAVING = /(?<!\b(do|did|does|can|could|should|if)\s)\b(i|we)\s*('?ve\s+(got\s+)?|\s+(have|get|got)\s+)(\S+\s+){0,5}?(past\s*questions?|pq|textbooks?|books?|pdfs?|materials?|notes?|handouts?|slides?)\b/i
+
+export function isOffer(text) {
+  const t = text.replace(/[’‘]/g, "'")
+  return !ASKING.test(t) && (GIVING.test(t) || HAVING.test(t))
 }
+
+// Clearly asking for a material, so it's looked up without the AI. Anything
+// less clear ("my books got wet, please pray for me") goes to the AI, which
+// reads the whole message and only searches when they really want something.
+// Messages nobody addressed to him also need one of the REQUEST_WORDS.
+const ABOUT_OWN = /\bmy\s+(\w+\s+)?(books?|notes?|textbooks?|materials?|lectures?|slides?|project)\b/i
+
+// "GST 101 past questions": names a course and a kind of material.
+function namesMaterial(text) {
+  return new RegExp(COURSE_CODE.source, 'i').test(text) && MATERIAL_WORDS.test(text) && !ABOUT_OWN.test(text) && !isOffer(text)
+}
+
+function looksLikeResourceRequest(text, { tagged = false } = {}) {
+  const hasCode = new RegExp(COURSE_CODE.source, 'i').test(text)
+  if (!(hasCode || MATERIAL_WORDS.test(text)) || ABOUT_OWN.test(text) || isOffer(text)) return false
+  const wants = REQUEST_WORDS.test(text)
+  if (namesMaterial(text) && wants) return true
+  return (tagged || wants) && ASKING.test(text.replace(/[’‘]/g, "'"))
+}
+
+const OFFER_LINES = [
+  "That's so kind of you 🙌 Send them right here, one after the other, and I'll add them to the library for everyone.",
+  "I'd love that, thank you! 😊 Just drop the files here and I'll put them in the library for everybody.",
+  "Wow, thank you 🙏 Send the files to me here as they are, I'll add them to the library myself.",
+]
+const OFFER_LINES_GROUP = [
+  "That's so kind of you 🙌 Send them to me in DM and I'll add them to the library for everyone.",
+  "I'd love that, thank you! 😊 Drop the files in my DM and I'll put them in the library for everybody.",
+]
+const offerReply = (isPrivate) => pickLine(isPrivate ? OFFER_LINES : OFFER_LINES_GROUP)
 
 // "maths 200lv", "200 level past questions": a level plus a subject or a
 // kind of material. Untagged group messages also need a request word
@@ -306,7 +342,7 @@ function looksLikeResourceRequest(text) {
 function looksLikeLevelRequest(text, { tagged }) {
   const ask = parseLevelRequest(text)
   if (!ask || !(ask.subject || ask.prefix || MATERIAL_WORDS.test(text))) return false
-  return tagged || REQUEST_WORDS.test(text)
+  return !isOffer(text) && (tagged || REQUEST_WORDS.test(text))
 }
 
 function detectType(text) {
@@ -677,11 +713,38 @@ const pickLine = (lines) => lines[Math.floor(Math.random() * lines.length)]
 export const REACT_MARKER = /^\[\[react:(.{1,8})\]\]$/u
 const reactWith = (emoji) => `[[react:${emoji}]]`
 
+// What he can answer well with no AI at all.
+const READY_REPLIES = [
+  [/\b(are|r)\s+(you|u)\s+(really\s+|just\s+|actually\s+)?(an?\s+)?(bot|robot|ai|machine|computer)\b|\byou('?re|\s+are|\s+be)\s+(an?\s+)?(bot|robot|ai)\b|^\W*(bot|ai|robot)\W*$/i, [
+    "Yes o, I'm an AI 🙂 the RCF MOUAU library's guide. You can still talk to me like a friend though.",
+    "You're right, I'm an AI 😄 I look after the RCF MOUAU library and keep people company here.",
+  ]],
+  [/\b(are|r)\s+(you|u)\s+(a\s+)?(real|human|person)\b/i, ["Haha, I have to be honest with you, I'm not actually a real human 🙂"]],
+  [/^\W*(good\s*morning|gm|morning)\b/i, ['Good morning! Hope you slept well ☀️', 'Morning! How is your day starting?']],
+  [/^\W*(good\s*afternoon|afternoon)\b/i, ['Good afternoon! How is your day going? 😊', 'Good afternoon 😊 Hope the day has been kind to you.']],
+  [/^\W*(good\s*evening|evening)\b/i, ['Good evening! How was your day? 😊', 'Good evening 😊 Hope today went well.']],
+  [/^\W*good\s*night\b/i, ['Good night, rest well 🌙']],
+  [/^\W*(how\s+far|wetin\s+dey|how\s+you\s+dey|how\s+body)\b/i, ['I dey o, you nko? 😄', 'I dey kampe. How your side?']],
+  [/^\W*(how\s+are\s+(you|u)|how\s+is\s+it\s+going|what'?s\s+up|wassup|sup)\b/i, ["I'm doing well, thanks for asking 😊 How about you?"]],
+  [/^\W*(hi+|hello+|hey+|helo)\b/i, ['Hello! 😊 How are you doing?', 'Hey! How is your day going?']],
+]
+
+const THANKS = /\b(thanks?|thank\s+(you|u)|thx|tnx|tanx|god\s+bless|you'?re\s+the\s+best)\b/i
+const THANKS_LINES = ["You're welcome 😊", 'Anytime 🙌', 'Glad I could help 😊', "It's my pleasure 🤝", 'Always happy to help 🙏']
+
+// "Thank you" said to him gets words, not only a heart. "ok", "noted": null.
+export function thanksReply(text) {
+  return THANKS.test(text) ? pickLine(THANKS_LINES) : null
+}
+
 function humanFallback(text, { tired = false } = {}) {
   // A sticker/GIF/video/photo he couldn't answer: stay quiet, never a blind 😂.
   if (/^\[(sticker|GIF|video|photo)\b/.test(text)) return null
   const t = stripMentions(text)
-  const casual = t.length <= 50 && !/\?/.test(t) && !looksLikeResourceRequest(t)
+  const ready = READY_REPLIES.find(([re]) => t.length <= 80 && re.test(t))
+  if (ready) return pickLine(ready[1])
+  const asking = /\?|^\W*(are|is|do|does|did|can|could|will|would|should|what|why|who|when|where|which|how|wetin|abeg|please|pls|help|explain|tell)\b|\b(please|pls|plz|abeg|help|advice|pray|need)\b/i.test(t)
+  const casual = t.length <= 50 && !asking && !/\b(you|u|your|bro\s*paul)\b/i.test(t)
   if (casual) return reactWith(/😂|🤣|😆|😅|lol|lmao|haha/i.test(t) ? '😂' : /🙏|thank|amen/i.test(t) ? '🙏' : '🤍')
   return tired ? `${pickLine(TIRED_LINES)}${config.siteUrl}` : pickLine(BUSY_LINES)
 }
@@ -695,7 +758,15 @@ function memberFor(senderId, extra = {}) {
 }
 
 async function aiReply(text, { senderName, senderId = '', groupId = null, history, isPrivate = false, audience = 'campus', praying = false, revealAi = true, member = null }) {
-  if (!aiAllowed()) return humanFallback(text, { tired: true })
+  const visual = /^\[(sticker|GIF|video|photo)\b/.test(text)
+  const offering = !visual && isOffer(stripMentions(text))
+  // No AI to judge the message: offers and named materials still get help.
+  const withoutAi = (opts) => {
+    if (offering) return offerReply(isPrivate)
+    if (!visual && namesMaterial(text)) return resourceReply(text, senderId, audience, { name: senderName, groupId })
+    return humanFallback(text, opts)
+  }
+  if (!aiAllowed()) return withoutAi({ tired: true })
   aiCount += 1
   try {
     const known = member || memberFor(senderId)
@@ -713,6 +784,7 @@ async function aiReply(text, { senderName, senderId = '', groupId = null, histor
     // Whatever they told him about themselves (name, Sir/Ma, title).
     learnFromReply(senderId, result.member)
     // The AI decided the member is asking for a material: look it up for real.
+    if (result.type === 'search' && offering) return offerReply(isPrivate)
     if (result.type === 'search') return await resourceReply(result.query, senderId, audience, { name: senderName, groupId, asked: text })
     // "Generate notes for …": the library's AI writes them.
     if (result.type === 'notes') return await notesReply(result.query, senderId, { name: senderName, groupId, asked: text })
@@ -724,7 +796,7 @@ async function aiReply(text, { senderName, senderId = '', groupId = null, histor
     return result.text
   } catch (err) {
     console.error('AI reply failed after retries:', err.message)
-    return humanFallback(text)
+    return withoutAi()
   }
 }
 
@@ -819,7 +891,7 @@ export async function handlePrivateMessage(msg) {
   else if (justAskedName) updateContact(msg.senderId, { nameTurnDone: true })
 
   let reply
-  if (looksLikeResourceRequest(text) || looksLikeLevelRequest(text, { tagged: true })) {
+  if (looksLikeResourceRequest(text, { tagged: true }) || looksLikeLevelRequest(text, { tagged: true })) {
     reply = await resourceReply(text, msg.senderId, 'campus', { name: contact?.name || msg.senderName })
     // Straight to business on the first message: help first, then ask.
     if (askName && reply) reply += `\n\n${pickLine(NAME_ASKS)}`
@@ -907,11 +979,11 @@ export async function handleMessage(msg) {
     }
     if (!tagged) return null
   }
-  const isRequest = looksLikeResourceRequest(text) || looksLikeLevelRequest(text, { tagged })
+  const isRequest = looksLikeResourceRequest(text, { tagged }) || looksLikeLevelRequest(text, { tagged })
   const now = Date.now()
 
   if (tagged) {
-    if (now - (senderLastTagged.get(msg.senderId) || 0) < 10000) return null
+    if (now - (senderLastTagged.get(msg.senderId) || 0) < 3000) return null
   } else {
     if (praying || config.botMode === 'tag_only' || !isRequest || text.length > 300) return null
     if (now - lastUntaggedReplyAt < config.groupCooldownMs) return null

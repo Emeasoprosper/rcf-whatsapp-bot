@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 import { config } from './config.js'
-import { handleMessage, handlePrivateMessage, maybeChimeIn, maybePrayAlong, REACT_MARKER, takeAiCall } from './handler.js'
+import { handleMessage, handlePrivateMessage, maybeChimeIn, maybePrayAlong, REACT_MARKER, takeAiCall, thanksReply } from './handler.js'
 import { logChat, startChatLog } from './chatLog.js'
 import { speak, suitsVoice } from './voice.js'
 import { addBookPreviews } from './linkPreview.js'
@@ -22,7 +22,7 @@ import { handleBirthdayWish } from './birthday.js'
 import { initState, getState, setState } from './state.js'
 import { startLiveSettings } from './liveSettings.js'
 import { startActivityLog, logActivity } from './activity.js'
-import { handleIncomingMaterial, completePendingMaterial } from './materials.js'
+import { handleIncomingMaterial, completePendingMaterial, showKnownMaterial } from './materials.js'
 import { visualKind, readVisual } from './visuals.js'
 
 const QR_FILE = 'qr.png'
@@ -257,7 +257,7 @@ async function onPrivateMessage(sock, m, jid) {
   let text = visualText || (isVoice ? await voiceText(sock, m, msg, jid) : readText(msg))
   if (!text) return
   if (!isVoice && !visualText) text = await withQuotedVoice(sock, m, jid, text, readContext(msg))
-  // Their answer to "Is it for the library? Send the course code".
+  // Their answer to "Is it for the library?" or "Is there any other one?".
   if (!isVoice && !visualText && (await completePendingMaterial(sock, jid, text, { senderId: jid, senderName: m.pushName || '' }))) return
 
   if (!isVoice && isStickerTeacher(m, jid)) {
@@ -275,7 +275,13 @@ async function onPrivateMessage(sock, m, jid) {
 
   if (isThanksOnly(text)) {
     // Now and then a "thank you" sticker instead of the heart.
-    if (await maybeSendSticker(sock, jid, 'thanks', { chance: 0.35 })) return
+    if (await maybeSendSticker(sock, jid, 'thanks', { chance: 0.2 })) return
+    const welcome = thanksReply(text)
+    if (welcome) {
+      await sock.sendMessage(jid, { text: welcome })
+      remember(jid, { text: welcome, fromBot: true })
+      return
+    }
     if (config.reactions) await sock.sendMessage(jid, { react: { text: HEART, key: m.key } }).catch(() => {})
     return
   }
@@ -438,8 +444,12 @@ async function onMessage(sock, m) {
   }
 
   if (!fromMe && (mentionedBot || repliedToBot) && isThanksOnly(text)) {
-    // "thanks Bro Paul" gets a heart (or now and then a thank-you sticker), not a speech.
-    if (!(await maybeSendSticker(sock, jid, 'thanks', { chance: 0.35 }))) await react()
+    // "thanks Bro Paul" gets a few words (or now and then a sticker), "ok" a heart.
+    if (await maybeSendSticker(sock, jid, 'thanks', { chance: 0.2 })) return
+    const welcome = thanksReply(text)
+    if (!welcome) return void (await react())
+    await sock.sendMessage(jid, { text: welcome }, { quoted: m })
+    remember(jid, { text: welcome, fromBot: true })
     return
   }
 
@@ -481,6 +491,9 @@ async function onMessage(sock, m) {
     })
     return
   }
+
+  // "Show me" after he said we already have what they sent.
+  if (!fromMe && !visualToBot && (mentionedBot || repliedToBot) && (await showKnownMaterial(sock, jid, text, { senderId, quoted: m }))) return
 
   const raw = await handleMessage({
     id: m.key.id,
