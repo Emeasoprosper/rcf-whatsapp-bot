@@ -415,7 +415,7 @@ function takeMemberTag(text) {
 
 // Returns { type: 'reply', text, member? }, { type: 'search', query } or { type: 'contact' }.
 // isPrivate = a one-to-one chat with the bot number instead of a group.
-export async function askAi({ question, senderName = '', history = [], knowledgeEntries = [], isPrivate = false, audience = 'campus', praying = false, revealAi = true, member = null, checkBack = null, closing = '' }) {
+export async function askAi({ question, senderName = '', history = [], knowledgeEntries = [], isPrivate = false, audience = 'campus', praying = false, revealAi = true, member = null, checkBack = null, files = null, hours = null, closing = '' }) {
   const info = knowledgeEntries.length
     ? knowledgeEntries.map((e) => `- ${e.title}: ${e.text}`).join('\n')
     : '(none provided)'
@@ -458,6 +458,12 @@ export async function askAi({ question, senderName = '', history = [], knowledge
                   ? `<earlier_messages>\nThey want you to look at what they said before. You never answered these:\n${checkBack.map((t) => `- ${clean(t, 300)}`).join('\n')}\nSay sorry in a few words for not answering, then really answer what matters in them now. Don't ask what they need.\n</earlier_messages>\n`
                   : '<earlier_messages>They want you to look at what they said before. Find it in <recent_chat> and answer it, mentioning what it was about. If nothing there fits, ask which message they mean.</earlier_messages>\n'
                 : '') +
+              (files
+                ? `<files_they_sent>\n${files.length ? files.map((f) => `- ${clean(f, 200)}`).join('\n') : '(none)'}\nThis is the whole truth about files from this person. Never say any other file was received, added, uploaded or is being added. If they ask about one that isn't here, say it didn't reach you and ask them to send it again.\n</files_they_sent>\n`
+                : '') +
+              (hours
+                ? `<your_hours>You're online from ${hours.from} to ${hours.to}. Messages sent outside that are answered when you're back in the morning. ${hours.told ? "You've already told them this, so don't say it again unless" : 'Only mention it if'} they ask why you were quiet, late or offline, or when you're available.</your_hours>\n`
+                : '') +
               (/^\[(sticker|GIF|video|photo)\b/.test(question)
                 ? '<visual_note>Answer what they are saying, in this chat, as if they typed it. Never mention or describe the sticker, GIF or video. Never invent how or where you learned anything. A reaction or an emoji alone is often the best reply.</visual_note>\n'
                 : '') +
@@ -499,14 +505,17 @@ export async function askAi({ question, senderName = '', history = [], knowledge
 // said needs one. The owner reads it before it's sent (see catchup.js).
 // night = he was only offline for the night (closing = "9pm"); promised = he
 // said last night that he'd do this today.
-export async function askLateReply({ name = '', said = [], history = [], night = false, promised = false, closing = '9pm' }) {
+export async function askLateReply({ name = '', said = [], history = [], night = false, promised = false, closing = '9pm', opening = '6am', greeting = 'good morning', told = false, away = false, files = null }) {
   const why = promised
     ? `Special task: last night you told this person you'd do this today because it would take a while. Do it now, in ONE message.
-- Start with a short good morning and that you're back on what they asked. No apology needed.
+- Start with a short ${greeting} and that you're back on what they asked. No apology needed.
 - Then really do it: a clear, correct, complete answer, up to 150 words, in short paragraphs.`
     : night
-      ? `Special task: this person wrote while you were offline for the night. Write ONE message to them now that it's morning.
-- Start with a short good morning and sorry that you were offline, you normally go offline by ${closing} (your own words), then answer what they said, all in 1 to 4 short sentences.`
+      ? `Special task: this person wrote while you were offline for the night. Write ONE message to them now that you're back.
+- Start with a short ${greeting} and sorry that you were offline${told ? " (a few words; they already know your hours, so don't explain them again)" : `, you normally go offline by ${closing} and come back by ${opening}`} (your own words), then answer what they said, all in 1 to 4 short sentences.`
+      : away
+      ? `Special task: this person wrote while you were offline. Write ONE message to them now that you're back.
+- Start with a short ${greeting} and sorry that you were offline (your own words, no reason), then answer what they said, all in 1 to 4 short sentences.`
       : `Special task: you never answered this person's messages because of a technical problem on your side. Write ONE message to them now.
 - Start with a short, sincere sorry for the late reply (your own words), then answer what they said, all in one message of 1 to 4 short sentences.`
   const text = await callGemini({
@@ -519,7 +528,8 @@ ${why}
 - If they only greeted you or asked how you are, greet them back warmly.
 - If they asked for a book or material, don't claim it exists: ask if they still need it, and name what they asked for so they can just say yes.
 - Files they sent may not show in <recent_chat>. If they said they'd send some, never say you didn't get them and never ask for them again; just thank them.
-${night || promised ? '' : "- If they asked why you were only reacting or quiet, be honest: you had a technical problem and it's fixed now."}
+${files ? '- The files they sent are handled in a separate note the system adds under your message. Say nothing at all about files.' : ''}
+${night || promised || away ? '' : "- If they asked why you were only reacting or quiet, be honest: you had a technical problem and it's fixed now."}
 - Never use SEARCH, NOTES, CONTACT, REACT or a sticker tag here. No links.
 - If nothing they said needs any reply, write exactly: SKIP
 - Reply with only the message.`,
@@ -543,7 +553,7 @@ ${night || promised ? '' : "- If they asked why you were only reacting or quiet,
   })
   if (/^\W*SKIP\b/i.test(text)) return null
   const reply = humanTouch(text.replace(/\[sticker:[^\]]*\]/gi, '').replace(/\[\[[^\]]*\]\]/g, ''))
-  if (!reply || /^\s*(SEARCH|NOTES|CONTACT|REACT)\b/m.test(reply)) return `${night || promised ? `Good morning! I was offline, I normally go off by ${closing}.` : "So sorry for the late reply 🙏 I had a technical problem, but I'm fine now."} Do you still need what you asked me for?`
+  if (!reply || /^\s*(SEARCH|NOTES|CONTACT|REACT)\b/m.test(reply)) return `${night || promised || away ? `${greeting[0].toUpperCase()}${greeting.slice(1)}! Sorry, I was offline${told || away ? '' : `, I normally go off by ${closing}`}.` : "So sorry for the late reply 🙏 I had a technical problem, but I'm fine now."} Do you still need what you asked me for?`
   return reply.slice(0, 1500)
 }
 

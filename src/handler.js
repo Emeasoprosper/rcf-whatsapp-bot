@@ -6,7 +6,8 @@ import { logActivity } from './activity.js'
 import { askAi, askChimeIn, askPrayer, askRequestItems } from './ai.js'
 import { getContact, updateContact, learnFromReply } from './contacts.js'
 import { activity, recentChat, inPrayer } from './chatMemory.js'
-import { closingTime, isNightLine, isWindingDown, promise } from './night.js'
+import { claimsFiles, fileFacts, filesTruth } from './filesLog.js'
+import { closingTime, openingTime, toldHours, isNightLine, isWindingDown, promise } from './night.js'
 import { liveFacts } from './liveSettings.js'
 import { groupSettings, studyTipOn } from './groups.js'
 import { parseLevelRequest, levelLabel, findCoursesAtLevel, formatItems, courseMenu, rememberMenu, hasPendingMenu, answerMenu } from './levelSearch.js'
@@ -761,7 +762,8 @@ function memberFor(senderId, extra = {}) {
 }
 
 // "Check my previous message": what they said before that he never answered.
-const CHECK_BACK = /\b(check|read|see|look\s+at|answer|reply|respond\s+to)\b.{0,20}\b(previous|earlier|last|old|other|above)\b.{0,12}\b(messages?|msgs?|texts?|chats?|questions?)\b|\b(what\s+i|i)\s+(said|asked|sent|wrote|texted)\s+(you\s+)?(before|earlier|since|above)\b|\byou\s+(didn'?t|never|no|did\s+not|haven'?t)\s+(answer|reply|respond|replied|answered)/i
+export const asksCheckBack = (text) => text.length <= 120 && CHECK_BACK.test(text.replace(/[’‘]/g, "'"))
+const CHECK_BACK = /\b(check|read|see|look\s+at|answer|reply|respond\s+to)\b.{0,20}\b(previous|earlier|last|old|other|above)\b.{0,12}\b(messages?|msgs?|texts?|chats?|questions?)\b|\b(what\s+i|i)\s+(said|asked|sent|wrote|texted)\s+(you\s+)?(before|earlier|since|above)\b|\b(messaged|texted|wrote|chatted)\s+(you|u)\b|\byou\s+(didn'?t|never|no|did\s+not|haven'?t)\s+(answer|reply|respond|replied|answered)/i
 
 function earlierUnanswered(history) {
   const said = []
@@ -770,6 +772,20 @@ function earlierUnanswered(history) {
     if (!m.fromBot) said.unshift(m.text)
   }
   return said.slice(-8)
+}
+
+// The AI can't see files being added or make links, but it sometimes says
+// "they're live" or writes a link from its head. Those never go out: he
+// says what really happened instead.
+export function honest(reply, senderId, history = []) {
+  if (claimsFiles(reply)) return filesTruth(senderId)
+  const links = reply.match(/(https?:\/\/|\b[\w-]+\.vercel\.app)[^\s)*_]*/gi) || []
+  const said = history.filter((h) => h.fromBot).flatMap((h) => h.text.split(/[\s)*_]+/))
+  const real = (l) => {
+    const url = l.replace(/[.,!?…]+$/, '')
+    return url.replace(/\/$/, '') === config.siteUrl || /\/contribute\/(submit|request)$/.test(url) || (said.includes(url) && !/\/library\/?$/.test(url))
+  }
+  return links.every(real) ? reply : "Which one do you want the link for? Tell me the title and I'll find it."
 }
 
 async function aiReply(text, { senderName, senderId = '', groupId = null, history, isPrivate = false, audience = 'campus', praying = false, revealAi = true, member = null }) {
@@ -796,6 +812,8 @@ async function aiReply(text, { senderName, senderId = '', groupId = null, histor
       revealAi,
       member: known,
       checkBack: isPrivate && CHECK_BACK.test(text.replace(/[’‘]/g, "'")) ? earlierUnanswered(history) : null,
+      files: isPrivate ? fileFacts(senderId) : null,
+      hours: isPrivate && config.nightOff ? { from: openingTime(), to: closingTime(), told: toldHours(history) } : null,
       closing: isPrivate && !visual && isWindingDown() ? closingTime() : '',
     })
     // Whatever they told him about themselves (name, Sir/Ma, title).
@@ -815,7 +833,7 @@ async function aiReply(text, { senderName, senderId = '', groupId = null, histor
     if (result.type === 'contact') return isPrivate ? businessReply() : dmInviteReply()
     // Just an emoji on their message (index.js turns this into a reaction).
     if (result.type === 'react') return reactWith(result.emoji)
-    return result.text
+    return isPrivate ? honest(result.text, senderId, history) : result.text
   } catch (err) {
     console.error('AI reply failed after retries:', err.message)
     return withoutAi()

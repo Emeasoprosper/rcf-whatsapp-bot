@@ -1,7 +1,7 @@
 // Bro Paul's day ends at activeToHour (9pm) and starts at activeFromHour
 // (both set in the admin app). After that he's really offline for chat: one
 // "I'm going offline" line if they were talking, then quiet. What people sent
-// is answered in the morning (see morningReplies in catchup.js). Someone in
+// is answered in the morning (see awayReplies in catchup.js). Someone in
 // danger is always answered, and the owner too. NIGHT_OFF=false turns it off.
 import { config, isActiveHours } from './config.js'
 import { getState, setState } from './state.js'
@@ -27,11 +27,20 @@ export function isWindingDown() {
   return keepsHours() && left > 0 && left <= WIND_DOWN_MINUTES
 }
 
+// "6am", when he's back.
+export const openingTime = () => `${((config.activeFromHour + 11) % 12) + 1}${config.activeFromHour >= 12 ? 'pm' : 'am'}`
+
 // When he last went offline (milliseconds).
 export function lastClosing() {
   const since = (lagosMinutes() - config.activeToHour * 60 + 24 * 60) % (24 * 60)
   return Date.now() - since * MINUTE
 }
+
+// When he came back after that.
+export const lastOpening = () => lastClosing() + ((config.activeFromHour - config.activeToHour + 24) % 24) * 60 * MINUTE
+
+// He has told them about his hours lately: not again unless they ask.
+export const toldHours = (history) => history.some((h) => h.fromBot && h.at > Date.now() - 4 * 24 * 60 * MINUTE && /\b(offline|go(ing)?\s+off)\b/i.test(h.text) && /\b\d{1,2}(:\d\d)?\s*(am|pm)\b/i.test(h.text))
 
 // Never left for the morning.
 const DANGER = /\b(suicid\w*|kill(ing)?\s+my\s*self|end(ing)?\s+(my\s+life|it\s+all)|(want|wan|wish|going|ready)\s+(to\s+|i\s+(was|were)\s+)?(die|dead)|better\s+off\s+dead|no\s+reason\s+to\s+live|don'?t\s+want\s+to\s+(live|be\s+alive)|(hurt|harm|cut)(ing|ting)?\s+my\s*self|self[\s-]?harm|overdos\w*|(being|been|was|got)\s+(raped|attacked|kidnapped)|rape[ds]?|kidnap\w*|emergency|bleeding|can'?t\s+breathe)\b/i
@@ -65,6 +74,22 @@ export function groupNightLine(groupId) {
   if ((groupTold.get(groupId) || 0) >= lastClosing()) return null
   groupTold.set(groupId, Date.now())
   return pick(GROUP)
+}
+
+// ---------- messages that came while the server was down ----------
+// WhatsApp hands them over when he reconnects. { jid: { from, to, noted } }
+export const missed = () => getState('missed', {})
+export function noteMissed(jid, at) {
+  const all = { ...missed() }
+  const m = all[jid]
+  all[jid] = { from: Math.min(m?.from ?? at, at), to: Math.max(m?.to ?? at, at), noted: Date.now() }
+  setState('missed', all)
+}
+export function missedDone(jid) {
+  const all = { ...missed() }
+  if (!all[jid]) return
+  delete all[jid]
+  setState('missed', all)
 }
 
 // ---------- "I'll do it tomorrow" ----------

@@ -84,7 +84,7 @@ export async function loadChat(jid) {
 
 function save(jid, entry) {
   ensureTable()
-    .then((ok) => ok && db().query(`INSERT INTO bot_chat_memory (chat_jid, name, text, from_bot) VALUES ($1, $2, $3, $4)`, [jid, entry.name, entry.text, entry.fromBot]))
+    .then((ok) => ok && db().query(`INSERT INTO bot_chat_memory (chat_jid, name, text, from_bot, at) VALUES ($1, $2, $3, $4, $5)`, [jid, entry.name, entry.text, entry.fromBot, new Date(entry.at)]))
     .catch((err) => console.error('Could not save chat memory:', err.message))
 }
 
@@ -99,16 +99,18 @@ const PRAYER_TAIL_MS = 15 * 60 * 1000
 
 // Everything Bro Paul says is also saved to the chat log (admin Chats tab);
 // members' messages are saved by the caller only when they're for him.
-export function remember(groupId, { name, text, fromBot = false, kind = 'text' }) {
+// at = when it was said, for messages that only reached him later.
+export function remember(groupId, { name, text, fromBot = false, kind = 'text', at = Date.now() }) {
   if (!groupId || !text) return
   if (fromBot) logChat({ chatJid: groupId, fromBot: true, kind, text })
   const list = groups.get(groupId) || []
-  const entry = { name: fromBot ? config.botName : name || 'Member', text: text.slice(0, 600), fromBot, at: Date.now() }
+  const entry = { name: fromBot ? config.botName : name || 'Member', text: text.slice(0, 600), fromBot, at }
   list.push(entry)
+  if (list.length > 1 && at < list[list.length - 2].at) list.sort((a, b) => a.at - b.at)
   while (list.length > keepFor(groupId)) list.shift()
   groups.set(groupId, list)
   save(groupId, entry)
-  if (!fromBot) lastHumanAt.set(groupId, Date.now())
+  if (!fromBot) lastHumanAt.set(groupId, at)
   // Birthday wishes ("more grace IJN", "Amen") aren't a prayer session.
   if (!fromBot && isPrayerLike(text) && !isBirthdayWish(text)) {
     const marks = (prayerMarks.get(groupId) || []).filter((m) => Date.now() - m.at < PRAYER_TAIL_MS + PRAYER_WINDOW_MS)

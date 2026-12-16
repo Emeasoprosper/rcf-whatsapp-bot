@@ -22,13 +22,17 @@ import { handleBirthdayWish } from './birthday.js'
 import { initState, getState, setState } from './state.js'
 import { startLiveSettings } from './liveSettings.js'
 import { startActivityLog, logActivity } from './activity.js'
-import { handleIncomingMaterial, completePendingMaterial, showKnownMaterial } from './materials.js'
-import { catchUpCommand, startMorningReplies } from './catchup.js'
-import { dmNightLine, groupNightLine, inDanger, isOffline } from './night.js'
+import { handleIncomingMaterial, handleQuotedMaterial, completePendingMaterial, showKnownMaterial } from './materials.js'
+import { answerAway, catchUpCommand, owed, startAwayReplies } from './catchup.js'
+import { dmNightLine, groupNightLine, inDanger, isOffline, noteMissed } from './night.js'
 import { visualKind, readVisual } from './visuals.js'
 
 const QR_FILE = 'qr.png'
 const GROUP_REFRESH_MS = 60 * 1000
+// Sent while the server was down: older than this is left alone, and newer
+// than JUST_NOW (a quick restart) is answered as if it just came.
+const MISSED_MAX_MS = 3 * 24 * 60 * 60 * 1000
+const JUST_NOW_MS = 10 * 60 * 1000
 
 let waVersionPromise
 
@@ -228,6 +232,31 @@ function privacyNotice(jid) {
   return PRIVACY_NOTICE
 }
 
+// Messages sent while the server was down come when he reconnects. Files are
+// added now; the rest is kept with the time it was sent, and answered in a
+// few minutes, or in the morning (catchup.js).
+async function onMissedMessage(sock, m, jid, at) {
+  if (!config.privateChats || m.key.fromMe) return
+  const msg = unwrap(m.message)
+  if (!msg) return
+  await loadChat(jid)
+  const senderName = m.pushName || ''
+  if (await handleIncomingMaterial(sock, m, msg, { jid, isGroup: false, senderId: jid, senderName, owner: isStickerTeacher(m, jid), late: true, at })) return
+  const kind = visualKind(msg)
+  const isVoice = Boolean(msg.audioMessage)
+  const text = isVoice ? await voiceText(sock, m, msg, jid) : readText(msg)
+  if (!text) return kind ? void remember(jid, { name: senderName, text: `[sent a ${kind}]`, at }) : undefined
+  // Already have it (WhatsApp sometimes hands one over twice).
+  const history = recentChat(jid)
+  if (history.some((h) => !h.fromBot && Math.abs(h.at - at) < 5000 && h.text.endsWith(text.slice(0, 500)))) return
+  if (inDanger(text, history)) return onPrivateMessage(sock, m, jid)
+  remember(jid, { name: senderName, text: isVoice ? `(voice note) ${text}` : text, at })
+  logChat({ chatJid: jid, chatName: senderName, senderName, kind: isVoice ? 'voice' : 'text', text })
+  noteMissed(jid, at)
+}
+
+const awayJobs = new Map() // jid -> he's answering what they sent while he was away
+
 async function onPrivateMessage(sock, m, jid) {
   if (!config.privateChats) return
   if (m.key.fromMe) return answerOnBehalf(sock, m, jid)
@@ -252,14 +281,28 @@ async function onPrivateMessage(sock, m, jid) {
     visualText = seen.text
   }
 
-  // A file for the library (past questions, notes…): Bro Paul adds it.
-  if (!visualText && (await handleIncomingMaterial(sock, m, msg, { jid, isGroup: false, senderId: jid, senderName: m.pushName || '' }))) return
+  await loadChat(jid) // what they talked about before a restart
+  // A file for the library (past questions, notes, audio…): Bro Paul adds it.
+  if (!visualText && (await handleIncomingMaterial(sock, m, msg, { jid, isGroup: false, senderId: jid, senderName: m.pushName || '', owner: isStickerTeacher(m, jid) }))) return
 
   const isVoice = Boolean(msg.audioMessage)
   if (isVoice && !isOffline()) sock.readMessages([m.key]).catch(() => {})
   let text = visualText || (isVoice ? await voiceText(sock, m, msg, jid) : readText(msg))
   if (!text) return
   if (!isVoice && !visualText) text = await withQuotedVoice(sock, m, jid, text, readContext(msg))
+  // "Upload this one", "you didn't do this", replying to a file they sent.
+  const ctx = readContext(msg)
+  if (!isVoice && !visualText && ctx.quotedMessage && !botIds(sock).includes(bareId(ctx.participant))) {
+    const quoted = { key: { remoteJid: jid, id: ctx.stanzaId, participant: ctx.participant }, message: unwrap(ctx.quotedMessage) }
+    const who = { jid, senderId: jid, senderName: m.pushName || '', owner: isStickerTeacher(m, jid) }
+    if (await handleQuotedMaterial(sock, text, quoted, who)) {
+      sock.readMessages([m.key]).catch(() => {})
+      if (isOffline() && !who.owner) return
+      const line = pickOne(['Okay, let me add it now 👍', 'Ahh my bad, adding it now 🙏', 'Seen, let me add it 👍'])
+      await sock.sendMessage(jid, { text: line })
+      return void remember(jid, { text: line, fromBot: true })
+    }
+  }
   // Their answer to "Is it for the library?" or "Is there any other one?".
   if (!isVoice && !visualText && (await completePendingMaterial(sock, jid, text, { senderId: jid, senderName: m.pushName || '' }))) return
 
@@ -269,12 +312,25 @@ async function onPrivateMessage(sock, m, jid) {
   }
 
   const senderName = m.pushName || ''
-  await loadChat(jid) // what they talked about before a restart
+  await awayJobs.get(jid)
   const history = recentChat(jid)
+  const away = !isOffline() && !visualText ? owed(jid) : null
   // What was seen in a sticker is only for answering it: never saved.
   const saved = visualText ? `[sent a ${visualKind(msg)}]` : text
   remember(jid, { name: senderName, text: isVoice ? `(voice note) ${text}` : saved })
   logChat({ chatJid: jid, chatName: senderName, senderName, kind: isVoice ? 'voice' : 'text', text: saved })
+
+  // They wrote while he was away and he hasn't answered that yet.
+  if (away) {
+    sock.readMessages([m.key]).catch(() => {})
+    sock.sendPresenceUpdate('composing', jid).catch(() => {})
+    const job = answerAway(sock, away, text)
+    awayJobs.set(jid, job)
+    const done = await job
+    awayJobs.delete(jid)
+    if (done?.covers) return
+    if (done) history.push({ name: config.botName, text: done.reply, fromBot: true, at: Date.now() })
+  }
 
   // Offline for the night: kept for the morning (night.js). Not marked as read.
   if (isOffline() && !isStickerTeacher(m, jid) && !inDanger(text, history)) {
@@ -322,6 +378,8 @@ async function onPrivateMessage(sock, m, jid) {
   // Private chats stay private: the admin Activity tab only sees that one happened.
   logActivity('private', null, 'Answered a private chat')
 }
+
+const pickOne = (list) => list[Math.floor(Math.random() * list.length)]
 
 async function onMessage(sock, m) {
   const jid = m.key?.remoteJid
@@ -647,9 +705,18 @@ async function start() {
   })
 
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
-    if (type !== 'notify') return
+    // 'append' = sent while he was disconnected (also copies of his own posts).
     for (const m of messages) {
       try {
+        if (type !== 'notify') {
+          const at = Number(m.messageTimestamp?.toNumber?.() ?? m.messageTimestamp) * 1000
+          const jid = m.key?.remoteJid
+          if (m.key?.fromMe || !at || !jid || Date.now() - at > MISSED_MAX_MS) continue
+          if (Date.now() - at > JUST_NOW_MS) {
+            if (isPrivateChat(jid)) await onMissedMessage(sock, m, jid, at)
+            continue
+          }
+        }
         await onMessage(sock, m)
       } catch (err) {
         console.error('Message handling failed:', err.message)
@@ -740,6 +807,6 @@ await initState()
 await initStickers()
 await startLiveSettings()
 startActivityLog()
-startMorningReplies(() => currentSock)
+startAwayReplies(() => currentSock)
 startChatLog()
 start()
