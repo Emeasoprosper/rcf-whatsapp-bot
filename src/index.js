@@ -5,11 +5,11 @@ import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 import { config } from './config.js'
-import { handleMessage, handlePrivateMessage, maybeChimeIn, maybePrayAlong, REACT_MARKER, takeAiCall, thanksReply } from './handler.js'
+import { handleMessage, handlePrivateMessage, maybeChimeIn, maybePrayAlong, isTryAgainLine, REACT_MARKER, takeAiCall, thanksReply } from './handler.js'
 import { logChat, startChatLog } from './chatLog.js'
 import { speak, suitsVoice } from './voice.js'
 import { addBookPreviews } from './linkPreview.js'
-import { transcribeVoice } from './ai.js'
+import { aiHealth, transcribeVoice } from './ai.js'
 import { remember, recentChat, inPrayer, loadChat } from './chatMemory.js'
 import { startPoster, queueWelcome, allowRepostToday } from './poster.js'
 import { loadAuth } from './authStore.js'
@@ -24,7 +24,7 @@ import { startLiveSettings } from './liveSettings.js'
 import { startActivityLog, logActivity } from './activity.js'
 import { handleIncomingMaterial, handleQuotedMaterial, completePendingMaterial, showKnownMaterial } from './materials.js'
 import { answerAway, catchUpCommand, owed, startAwayReplies } from './catchup.js'
-import { dmNightLine, groupNightLine, inDanger, isOffline, noteMissed } from './night.js'
+import { dmNightLine, groupNightLine, inDanger, isOffline, missed, noteMissed } from './night.js'
 import { visualKind, readVisual } from './visuals.js'
 
 const QR_FILE = 'qr.png'
@@ -317,7 +317,8 @@ async function onPrivateMessage(sock, m, jid) {
   const away = !isOffline() && !visualText ? owed(jid) : null
   // What was seen in a sticker is only for answering it: never saved.
   const saved = visualText ? `[sent a ${visualKind(msg)}]` : text
-  remember(jid, { name: senderName, text: isVoice ? `(voice note) ${text}` : saved })
+  const saidAt = Date.now()
+  remember(jid, { name: senderName, text: isVoice ? `(voice note) ${text}` : saved, at: saidAt })
   logChat({ chatJid: jid, chatName: senderName, senderName, kind: isVoice ? 'voice' : 'text', text: saved })
 
   // They wrote while he was away and he hasn't answered that yet.
@@ -367,6 +368,12 @@ async function onPrivateMessage(sock, m, jid) {
   if (reaction) return void sock.sendMessage(jid, { react: { text: reaction[1], key: m.key } }).catch(() => {})
 
   const { text: reply, sticker } = splitStickerTag(raw)
+  // His AI failed: he says it once, then comes back to it by himself.
+  if (isTryAgainLine(reply)) {
+    const waiting = history.some((h) => h.fromBot && h.text === reply.trim() && h.at > Date.now() - 10 * 60 * 1000) || Boolean(missed()[jid]?.stuck)
+    noteMissed(jid, saidAt, { stuck: true })
+    if (waiting) return
+  }
   if (reply) {
     const notice = privacyNotice(jid)
     const { spoken } = await sendReply(sock, jid, isVoice ? reply : reply + notice, { asVoice: isVoice })
@@ -785,7 +792,7 @@ if (process.env.PORT) {
   http
     .createServer((req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/json' })
-      res.end(JSON.stringify({ ok: true, bot: config.botName, state: currentStatus() }))
+      res.end(JSON.stringify({ ok: true, bot: config.botName, state: currentStatus(), ai: aiHealth() }))
     })
     .listen(process.env.PORT, () => console.log(`Health check on :${process.env.PORT}`))
 }

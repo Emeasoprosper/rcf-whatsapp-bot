@@ -204,6 +204,28 @@ const retryable = (err) => /\((429|500|502|503|504)\)|no content|aborted|timeout
 // Gemini first. If it still can't answer and a Groq key is set, Groq does.
 // Without a Groq key this behaves exactly as Gemini alone.
 async function callGemini(body, model = config.geminiModel) {
+  try {
+    const answer = await callEither(body, model)
+    health.okAt = Date.now()
+    return answer
+  } catch (err) {
+    // Only which service and error number: shown on his public health page.
+    health.failedAt = Date.now()
+    health.error = (err.message.match(/(Gemini|Groq)[^|]*?\(\d{3}\)|timeout|fetch failed|resting|no content|not configured/gi) || ['other']).map((e) => e.slice(0, 70)).join(', ')
+    throw err
+  }
+}
+
+const health = { okAt: 0, failedAt: 0, error: '' }
+export const aiHealth = () => ({
+  working: health.okAt >= health.failedAt,
+  backup: groqReady(),
+  lastAnswer: health.okAt ? new Date(health.okAt).toISOString() : null,
+  lastFailure: health.failedAt ? new Date(health.failedAt).toISOString() : null,
+  lastError: health.error || null,
+})
+
+async function callEither(body, model) {
   if (!groqReady()) return callGeminiWithRetries(body, model)
   let geminiErr = new Error('Gemini is resting (it refused this project)')
   if (Date.now() >= geminiRestUntil) {
@@ -505,7 +527,7 @@ export async function askAi({ question, senderName = '', history = [], knowledge
 // said needs one. The owner reads it before it's sent (see catchup.js).
 // night = he was only offline for the night (closing = "9pm"); promised = he
 // said last night that he'd do this today.
-export async function askLateReply({ name = '', said = [], history = [], night = false, promised = false, closing = '9pm', opening = '6am', greeting = 'good morning', told = false, away = false, files = null }) {
+export async function askLateReply({ name = '', said = [], history = [], night = false, promised = false, closing = '9pm', opening = '6am', greeting = 'good morning', told = false, away = false, stuck = false, files = null }) {
   const why = promised
     ? `Special task: last night you told this person you'd do this today because it would take a while. Do it now, in ONE message.
 - Start with a short ${greeting} and that you're back on what they asked. No apology needed.
@@ -516,6 +538,8 @@ export async function askLateReply({ name = '', said = [], history = [], night =
       : away
       ? `Special task: this person wrote while you were offline. Write ONE message to them now that you're back.
 - Start with a short ${greeting} and sorry that you were offline (your own words, no reason), then answer what they said, all in 1 to 4 short sentences.`
+      : stuck
+      ? `Special task: a few minutes ago your network failed, so you told this person to give you a minute. Now answer what they said, in 1 to 4 short sentences, starting with a very short sorry for the wait. No greeting.`
       : `Special task: you never answered this person's messages because of a technical problem on your side. Write ONE message to them now.
 - Start with a short, sincere sorry for the late reply (your own words), then answer what they said, all in one message of 1 to 4 short sentences.`
   const text = await callGemini({
@@ -529,7 +553,7 @@ ${why}
 - If they asked for a book or material, don't claim it exists: ask if they still need it, and name what they asked for so they can just say yes.
 - Files they sent may not show in <recent_chat>. If they said they'd send some, never say you didn't get them and never ask for them again; just thank them.
 ${files ? '- The files they sent are handled in a separate note the system adds under your message. Say nothing at all about files.' : ''}
-${night || promised || away ? '' : "- If they asked why you were only reacting or quiet, be honest: you had a technical problem and it's fixed now."}
+${night || promised || away || stuck ? '' : "- If they asked why you were only reacting or quiet, be honest: you had a technical problem and it's fixed now."}
 - Never use SEARCH, NOTES, CONTACT, REACT or a sticker tag here. No links.
 - If nothing they said needs any reply, write exactly: SKIP
 - Reply with only the message.`,
@@ -553,7 +577,7 @@ ${night || promised || away ? '' : "- If they asked why you were only reacting o
   })
   if (/^\W*SKIP\b/i.test(text)) return null
   const reply = humanTouch(text.replace(/\[sticker:[^\]]*\]/gi, '').replace(/\[\[[^\]]*\]\]/g, ''))
-  if (!reply || /^\s*(SEARCH|NOTES|CONTACT|REACT)\b/m.test(reply)) return `${night || promised || away ? `${greeting[0].toUpperCase()}${greeting.slice(1)}! Sorry, I was offline${told || away ? '' : `, I normally go off by ${closing}`}.` : "So sorry for the late reply 🙏 I had a technical problem, but I'm fine now."} Do you still need what you asked me for?`
+  if (!reply || /^\s*(SEARCH|NOTES|CONTACT|REACT)\b/m.test(reply)) return `${stuck ? 'Sorry for the wait 🙏' : night || promised || away ? `${greeting[0].toUpperCase()}${greeting.slice(1)}! Sorry, I was offline${told || away ? '' : `, I normally go off by ${closing}`}.` : "So sorry for the late reply 🙏 I had a technical problem, but I'm fine now."} Do you still need what you asked me for?`
   return reply.slice(0, 1500)
 }
 

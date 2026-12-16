@@ -79,10 +79,11 @@ export function groupNightLine(groupId) {
 // ---------- messages that came while the server was down ----------
 // WhatsApp hands them over when he reconnects. { jid: { from, to, noted } }
 export const missed = () => getState('missed', {})
-export function noteMissed(jid, at) {
+// stuck = he was online but his AI failed, so he said "give me a minute".
+export function noteMissed(jid, at, { stuck = false } = {}) {
   const all = { ...missed() }
   const m = all[jid]
-  all[jid] = { from: Math.min(m?.from ?? at, at), to: Math.max(m?.to ?? at, at), noted: Date.now() }
+  all[jid] = { from: Math.min(m?.from ?? at, at), to: Math.max(m?.to ?? at, at), noted: Date.now(), stuck: m ? Boolean(m.stuck) && stuck : stuck }
   setState('missed', all)
 }
 export function missedDone(jid) {

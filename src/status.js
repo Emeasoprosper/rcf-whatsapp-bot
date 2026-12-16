@@ -1,10 +1,15 @@
 import { config } from './config.js'
 import { botApi } from './backend.js'
+import { randomUUID } from 'node:crypto'
+import os from 'node:os'
 
 // Tells the backend what the bot is doing, so the superadmin "WhatsApp Bot"
 // page can show Online / the QR to scan / Offline. Sent on every change and
 // every 30s as a heartbeat (no heartbeat for 2 minutes = shown as offline).
 const HEARTBEAT_MS = 30 * 1000
+
+// Which copy of him this is, in case two are ever running.
+const WHO = { instance: randomUUID(), host: process.env.RENDER_EXTERNAL_URL || os.hostname() }
 
 let current = { state: 'connecting' }
 let onRelink = null
@@ -14,7 +19,7 @@ let relinkHandled = false
 async function push() {
   if (!config.botApiKey) return
   try {
-    const { relink } = await botApi('/status', { method: 'POST', body: current })
+    const { relink } = await botApi('/status', { method: 'POST', body: { ...current, ...WHO } })
     warned = false
     if (!relink) relinkHandled = false
     if (relink && !relinkHandled && onRelink && (current.state === 'online' || current.state === 'connecting')) {

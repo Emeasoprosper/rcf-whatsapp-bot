@@ -21,7 +21,7 @@ const DAYS = 7
 const MAX_PEOPLE = 10
 const SETTLE_MINUTES = 10 // newer than this may still be getting an answer
 const PLAN_MS = 60 * 60 * 1000
-const lateGapMs = () => (40 + Math.random() * 50) * 1000 // people who wrote to him first, so sooner
+const lateGapMs = () => (6 + Math.random() * 10) * 1000 // people who wrote to him first, so sooner
 const gapMs = () => (2 + Math.random() * 2) * 60 * 1000
 
 let plan = null // { people: [{ jid, name, texts, reply }], at }
@@ -119,7 +119,8 @@ function sendNext() {
 // Who was told is saved, so nobody gets it twice, even after a restart.
 const AWAY_MAX = 15 // written at a time; the rest in the next rounds
 const DAY = 24 * 60 * 60 * 1000
-const fails = new Map() // jid -> times the reply couldn't be written
+const fails = new Map() // jid -> { n, next }: the reply couldn't be written, try again then
+const MAX_TRIES = 12
 let working = false
 
 const handled = () => getState('awayHandled', {})
@@ -138,7 +139,7 @@ export function owed(jid) {
   const real = said.some((m) => !nothingToAnswer(m.text))
   const files = nightFiles()[jid] || null
   if (!real && !files) return null
-  return { jid, name: said[said.length - 1]?.name || files?.name || '', said: real ? said : [], files, history, night: said.some(night) || Boolean(files), late: true }
+  return { jid, name: said[said.length - 1]?.name || files?.name || '', said: real ? said : [], files, history, night: said.some(night) || Boolean(files), stuck: Boolean(down?.stuck) && !files && !said.some(night), late: true }
 }
 
 function settle({ jid, promised }) {
@@ -156,7 +157,7 @@ function greeting() {
 }
 
 // "Good morning! Sorry, I was offline…": his hours only the first time.
-const sorry = (w) => `${greeting()}! Sorry, I was offline${w.night && !toldHours(w.history) ? `, I normally go off by ${closingTime()} and come back by ${openingTime()}` : ''} 🙏`
+const sorry = (w) => w.stuck ? 'Sorry for the wait 🙏' : `${greeting()}! Sorry, I was offline${w.night && !toldHours(w.history) ? `, I normally go off by ${closingTime()} and come back by ${openingTime()}` : ''} 🙏`
 
 function filesNote({ added, had, unsure, failed }) {
   const links = (list) => list.map((r) => `*${r.title}*${r.status === 'pending' ? ' (the library team will check it first)' : ''}\n${r.url}`).join('\n\n')
@@ -178,7 +179,7 @@ async function writeLate(w) {
     if (found) text = `${sorry(w)}\n\n${found}`
     else {
       if (!takeAiCall()) throw new Error('daily AI limit reached')
-      text = await askLateReply({ name: w.name, said: w.said, history: w.history, night: w.night, promised: Boolean(w.promised), closing: closingTime(), opening: openingTime(), greeting: greeting().toLowerCase(), told: toldHours(w.history), away: true, files: w.files })
+      text = await askLateReply({ name: w.name, said: w.said, history: w.history, night: w.night, promised: Boolean(w.promised), closing: closingTime(), opening: openingTime(), greeting: greeting().toLowerCase(), told: toldHours(w.history), away: !w.stuck, stuck: w.stuck, files: w.files })
     }
   }
   if (w.files) text = `${text || sorry(w)}\n\n${filesNote(w.files)}`
@@ -200,9 +201,10 @@ export async function awayReplies(getSock) {
     const people = []
     for (const jid of jids) {
       if (people.length >= AWAY_MAX) break
-      if ((fails.get(jid) || 0) >= 4) continue
+      const bad = fails.get(jid)
+      if (bad && (bad.n >= MAX_TRIES || Date.now() < bad.next)) continue
       // More may still be coming in from while the server was down.
-      if (Date.now() - (missed()[jid]?.noted || 0) < 60 * 1000) continue
+      if (Date.now() - (missed()[jid]?.noted || 0) < 15 * 1000) continue
       await loadChat(jid)
       let w = owed(jid)
       const p = promises()[jid]
@@ -216,7 +218,8 @@ export async function awayReplies(getSock) {
         if (reply) people.push({ ...w, reply })
         else settle(w)
       } catch (err) {
-        fails.set(jid, (fails.get(jid) || 0) + 1)
+        const n = (fails.get(jid)?.n || 0) + 1
+        fails.set(jid, { n, next: Date.now() + Math.min(n, 10) * 60 * 1000 })
         console.error('Late reply could not be written:', err.message)
       }
     }
@@ -254,7 +257,7 @@ export async function answerAway(sock, w, text) {
 }
 
 export function startAwayReplies(getSock) {
-  setInterval(() => awayReplies(getSock), 2 * 60 * 1000)
+  setInterval(() => awayReplies(getSock), 20 * 1000)
 }
 
 const PREVIEW = /^\W*(bro\s*paul\W+)?((who|what)('?s|\s+is|\s+are)?\s+(still\s+)?waiting|(show\s+)?(me\s+)?(the\s+)?catch[\s-]?up)\W*$/i

@@ -701,17 +701,21 @@ async function searchReply(text, senderId, who = {}) {
 // ("better for you 😮‍💨", "lol", "ok o") just get an emoji reaction, real
 // questions get a short, natural "give me a minute".
 const BUSY_LINES = [
-  'Network dey do me small 😅 Ask me again in a minute?',
-  'Ah, my brain dey load small 🔄 Give me one minute, then ask me again.',
-  'Hold on small, my connection dey shake 😅 Try me again shortly.',
-  'Omo, I lost my train of thought there 😂 Say am again for me in a bit?',
+  'Network dey do me small 😅 Give me a minute, I go reply you.',
+  'Ah, my brain dey load small 🔄 Give me one minute.',
+  'Hold on small, my connection dey shake 😅 I dey come.',
+  'Omo, I lost my train of thought there 😂 One minute, I dey come.',
 ]
 const TIRED_LINES = [
   "I don talk tire for today 😅 Make we continue tomorrow. Meanwhile, the library is open: ",
   "My voice don finish for today 😂 Catch me tomorrow! You fit still search the library: ",
 ]
 // He said he couldn't answer: the person is still waiting.
-export const isBusyLine = (text) => isNightLine(text) || BUSY_LINES.includes(text) || TIRED_LINES.some((l) => text.startsWith(l))
+// How those lines ended before; people's saved chats still have them.
+const OLD_BUSY = /^(Network dey do me small|Ah, my brain dey load small|Hold on small, my connection|Omo, I lost my train of thought)/
+export const isBusyLine = (text) => isNightLine(text) || BUSY_LINES.includes(text) || OLD_BUSY.test(text) || TIRED_LINES.some((l) => text.startsWith(l))
+// "Ask me again in a minute": he'll come back to it himself (catchup.js).
+export const isTryAgainLine = (text) => BUSY_LINES.includes(text)
 const pickLine = (lines) => lines[Math.floor(Math.random() * lines.length)]
 // index.js reads this marker and reacts to the message instead of replying.
 export const REACT_MARKER = /^\[\[react:(.{1,8})\]\]$/u
