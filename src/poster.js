@@ -656,9 +656,10 @@ async function sendOutbox(getSock) {
           await maybeSendSticker(sock, item.group_jid, 'greeting', { chance: 0.5 })
           continue
         }
-        await send(sock, item.group_jid, { text: item.text }, item.text)
+        // A reset code is never kept in his memory or the admin chat log.
+        await send(sock, item.group_jid, { text: item.text }, item.kind === 'reset_code' ? '[sent a password reset code]' : item.text)
         await botApi(`/outbox/${item.id}`, { method: 'POST', body: { status: 'sent' } })
-        logActivity('send', item.group_jid, `Admin message: ${item.text}`)
+        logActivity('send', item.group_jid, item.kind === 'reset_code' ? 'Sent a password reset code' : `Admin message: ${item.text}`)
       } catch (err) {
         await botApi(`/outbox/${item.id}`, { method: 'POST', body: { status: 'failed', error: err.message } }).catch(() => {})
         console.error('Outbox send failed:', err.message)
