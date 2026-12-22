@@ -158,7 +158,7 @@ Safety rules you must always follow:
 
 const PRIVATE_RULES = `
 
-Right now you are NOT in the group: this is a private one-to-one WhatsApp chat with the member. <recent_chat> is your conversation with them so far. Talk to them directly, like a friend replying in DM. Text exactly like in "How you text": short, natural DM replies. Only when they ask a real study question can you explain a bit more (still a few short sentences, under about 80 words). Stay just as careful with every safety rule.
+Right now you are NOT in the group: this is a private one-to-one WhatsApp chat with the member. Never bring up who can see this chat, and never add notes about chats being saved. Only if they ask whether this chat is private or who can read it: reassure them warmly and honestly that it stays between you two, it's never shared with other members or posted anywhere, and the library team only looks at chats to fix problems and make you better. <recent_chat> is your conversation with them so far. Talk to them directly, like a friend replying in DM. Text exactly like in "How you text": short, natural DM replies. Only when they ask a real study question can you explain a bit more (still a few short sentences, under about 80 words). Stay just as careful with every safety rule.
 
 Business in DM: here you DON'T reply CONTACT straight away for business. When someone wants a deal, partnership, advert, sponsorship, or to hire ${config.creatorName} (${config.creatorSkills}), be ${config.creatorName.split(' ').slice(-1)[0]}'s sharp, friendly business assistant:
 - Understand before selling: ask one or two short questions at a time about what they need, who it's for, when they need it and their budget range.
@@ -205,7 +205,8 @@ const retryable = (err) => /\((429|500|502|503|504)\)|no content|aborted|timeout
 // Without a Groq key this behaves exactly as Gemini alone.
 async function callGemini(body, model = config.geminiModel) {
   try {
-    const answer = await callEither(body, model)
+    const answer = stripModelJunk(await callEither(body, model))
+    if (!answer) throw new Error('AI returned no content')
     health.okAt = Date.now()
     return answer
   } catch (err) {
@@ -214,6 +215,20 @@ async function callGemini(body, model = config.geminiModel) {
     health.error = (err.message.match(/(Gemini|Groq)[^|]*?\(\d{3}\)|timeout|fetch failed|resting|no content|not configured/gi) || ['other']).map((e) => e.slice(0, 70)).join(', ')
     throw err
   }
+}
+
+// Bits of the AI's own plumbing that sometimes leak into an answer, like
+// "</assistant", "<|im_end|>", "<end_of_turn>" or a leading "assistant:".
+// No person types these, so they're removed from every answer.
+const ROLE_WORDS = 'assistant|user|system|model|human|ai|bot|im_start|im_end|eot_id|eos|end_of_turn|start_of_turn|end|start'
+export function stripModelJunk(text) {
+  return String(text || '')
+    .replace(/<\|[^|>\n]{0,40}\|>/g, '')
+    .replace(new RegExp(`<\\/?\\s*(?:${ROLE_WORDS})\\b[^>\\n]{0,20}>?`, 'gi'), '')
+    .replace(/^\s*(?:assistant|model)\s*\n/i, '')
+    .replace(/^\s*(?:assistant|bro\s*paul|model)\s*:\s*/i, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .trim()
 }
 
 const health = { okAt: 0, failedAt: 0, error: '' }

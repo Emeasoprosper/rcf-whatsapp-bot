@@ -216,21 +216,9 @@ async function sendReply(sock, jid, reply, { asVoice = false, quoted } = {}) {
   return { sent: await sock.sendMessage(jid, { text: reply }, opts), spoken: false }
 }
 
-// Private chats are saved for the admin app's Chats tab (superadmins only),
-// so each person is told once, under Bro Paul's first reply to them.
-const PRIVACY_NOTICE = '\n\n_🔒 Heads-up: our chats are saved so the library team can improve me. Only the library admins can see them._'
-const PRIVACY_NOTICE_MAX = 20000
-
-function privacyNotice(jid) {
-  if (!config.botApiKey || config.saveChats === false) return ''
-  const told = getState('privacyNoticed', {})
-  if (told[jid]) return ''
-  told[jid] = Date.now()
-  const ids = Object.keys(told)
-  if (ids.length > PRIVACY_NOTICE_MAX) delete told[ids[0]]
-  setState('privacyNoticed', told)
-  return PRIVACY_NOTICE
-}
+// No "our chats are saved" notice under his replies any more: a DM should
+// feel like talking to a friend. If someone asks, he answers honestly (see
+// PRIVATE_RULES in ai.js).
 
 // Messages sent while the server was down come when he reconnects. Files are
 // added now; the rest is kept with the time it was sent, and answered in a
@@ -375,10 +363,7 @@ async function onPrivateMessage(sock, m, jid) {
     if (waiting) return
   }
   if (reply) {
-    const notice = privacyNotice(jid)
-    const { spoken } = await sendReply(sock, jid, isVoice ? reply : reply + notice, { asVoice: isVoice })
-    // A voice reply can't carry the written notice, so it follows as text.
-    if (isVoice && notice) await sock.sendMessage(jid, { text: notice.trim() }).catch(() => {})
+    const { spoken } = await sendReply(sock, jid, reply, { asVoice: isVoice })
     remember(jid, { text: reply, fromBot: true, kind: spoken ? 'voice' : 'text' })
   }
   if (sticker) await maybeSendSticker(sock, jid, sticker)

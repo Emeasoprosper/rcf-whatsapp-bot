@@ -21,7 +21,8 @@ import { config } from './config.js'
 import { botUpload } from './backend.js'
 import { groupSettings } from './groups.js'
 import { logActivity } from './activity.js'
-import { remember } from './chatMemory.js'
+import { remember, loadChat, recentChat } from './chatMemory.js'
+import { lagosHour } from './config.js'
 import { filesOf, keepForMorning, logFile } from './filesLog.js'
 import { isOffline } from './night.js'
 
@@ -44,6 +45,25 @@ const albums = new Map() // `${jid}|${sender}` -> { files, caption, timer }
 const batches = new Map() // `${jid}|${sender}` -> one person's files, see openBatch
 
 const first = (name) => (String(name || '').trim().split(/\s+/)[0] || 'friend')
+
+// A file sent in DM with no message at all: he doesn't guess, he asks what
+// it's for (greeting first if it's their first chat with him today).
+const lagosDay = (t) => new Date(t).toLocaleDateString('en-CA', { timeZone: 'Africa/Lagos' })
+async function firstChatToday(jid, before) {
+  await loadChat(jid).catch(() => {})
+  const today = lagosDay(Date.now())
+  return !recentChat(jid).some((h) => h.at < before && lagosDay(h.at) === today)
+}
+function whatsThisFor(name, firstToday, many) {
+  const hour = lagosHour()
+  const part = hour < 12 ? 'Good morning' : hour < 16 ? 'Good afternoon' : 'Good evening'
+  const ask = many ? "what are these for?" : "what's this for?"
+  const hint = `\n\n_If it's for the library, just say *yes* and I'll add ${many ? 'them' : 'it'}._`
+  if (firstToday) {
+    return `${pick([`How far ${name}! ${part} 👋`, `Hello ${name}, ${part.toLowerCase()} 😊`, `${part} ${name} 👋`])} ${ask[0].toUpperCase()}${ask.slice(1)} 🙂${hint}`
+  }
+  return `${pick(['Okay..', 'Alright..', 'Okay o..'])} so ${ask} 🙂${hint}`
+}
 
 function mediaOf(msg) {
   const doc = msg.documentMessage || msg.documentWithCaptionMessage?.message?.documentMessage
@@ -291,7 +311,12 @@ async function report(b) {
     if (lines.length) await say(b, lines.join('\n\n'), b.quoted)
     return
   }
-  if (held.length && held.every((h) => h.audio)) {
+  if (b.askWhy && held.length && !held.some((h) => h.audio) && !b.heldAsked) {
+    const photos = held.reduce((n, h) => n + h.files.length, 0)
+    lines.push(whatsThisFor(first(b.senderName), b.askWhy.firstToday && !lines.length, photos > 1 || held.length > 1))
+    b.askWhy = null
+    b.heldAsked = true
+  } else if (held.length && held.every((h) => h.audio)) {
     lines.push(`${lines.length ? '' : `Thank you, ${name}! 🙏 `}${held.length === 1 ? 'This audio came' : `${held.length} audios came`} without a name. What's the title${held.length === 1 ? '' : ' of the first one'}, and who is speaking?`)
     b.heldAsked = true
   } else if (held.length) {
@@ -369,6 +394,13 @@ export async function handleIncomingMaterial(sock, m, msg, { jid, isGroup, sende
     const file = { buffer, mimetype: media.mimetype, fileName: media.fileName, kind: media.kind }
     const label = plainName(media.fileName)
     if (!isGroup) remember(jid, { name: senderName, text: `[sent a ${media.kind === 'document' ? `file: ${label}` : 'photo'}]${media.caption ? ` ${media.caption}` : ''}`, at })
+    if (!isGroup && !owner && !media.caption.trim()) {
+      // No message with it: hold it and ask what it's for (see report).
+      b.askWhy ??= { firstToday: await firstChatToday(jid, at) }
+      if (media.kind === 'document') b.held.push({ files: [file], caption: label, label, audio: false })
+      else collect(b, file, '', m, { hold: true })
+      return true
+    }
     if (media.kind === 'document') addToLibrary(b, { files: [file], caption: media.caption || label, label, message: m })
     else collect(b, file, media.caption, m)
     return true
@@ -415,10 +447,10 @@ export async function handleQuotedMaterial(sock, text, quoted, who) {
 }
 
 // Photos are collected for a short while (an album arrives one by one).
-function collect(b, file, caption, message) {
+function collect(b, file, caption, message, { hold = false } = {}) {
   let album = albums.get(b.key)
   if (!album) {
-    album = { files: [], caption: '' }
+    album = { files: [], caption: '', hold }
     albums.set(b.key, album)
     begin(b)
   }
@@ -428,7 +460,10 @@ function collect(b, file, caption, message) {
   album.timer = setTimeout(() => {
     albums.delete(b.key)
     const label = album.caption.slice(0, 80) || (album.files.length === 1 ? 'The photo' : `The ${album.files.length} photos`)
-    addToLibrary(b, { files: album.files, caption: album.caption, label, message })
+    if (album.hold && !album.caption) {
+      b.held.push({ files: album.files, caption: '', label, audio: false })
+      setTimeout(() => forget(album.files), 2 * BATCH_MS).unref?.()
+    } else addToLibrary(b, { files: album.files, caption: album.caption, label, message })
     finish(b)
   }, ALBUM_WAIT_MS)
 }
