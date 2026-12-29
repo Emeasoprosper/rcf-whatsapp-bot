@@ -92,8 +92,106 @@ export async function coverCard({ cover, label = 'Book of the day' }) {
   return sharp(background).composite(layers).jpeg({ quality: 88 }).toBuffer()
 }
 
-// kind: 'verse' | 'tip'. Returns a PNG buffer.
+// ---------- Christmas look (1 Dec – 6 Jan, Lagos), same as the app ----------
+// Verse: warm parchment card with the tree. Quote / tip: dark card with the
+// snowman. Both with the red ribbon label. The pictures come from the site.
+export function isChristmasSeason(now = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Lagos', month: 'numeric', day: 'numeric' }).formatToParts(now)
+  const month = Number(parts.find((p) => p.type === 'month').value)
+  const day = Number(parts.find((p) => p.type === 'day').value)
+  return month === 12 || (month === 1 && day <= 6)
+}
+
+const XMAS = {
+  verse: { bg: ['#fffdf7', '#fff1d6'], text: '#1c1c1c', soft: '#7a5a2a', snow: '#d6aa60', snowOpacity: 0.22, deco: 'tree.webp' },
+  tip: { bg: ['#2c2c2e', '#161618'], text: '#ffffff', soft: '#ffffffb3', snow: '#ffffff', snowOpacity: 0.16, deco: 'snowman.webp' },
+}
+
+async function sitePicture(path, width, height) {
+  try {
+    const res = await fetch(`${config.siteUrl}${path}`, { signal: AbortSignal.timeout(10000) })
+    if (!res.ok) return null
+    const buf = await sharp(Buffer.from(await res.arrayBuffer())).resize({ width, height, fit: 'inside' }).png().toBuffer()
+    const { width: w, height: h } = await sharp(buf).metadata()
+    return { buf, w, h }
+  } catch {
+    return null
+  }
+}
+
+// One block of left-aligned text (the seasonal card reads from the left).
+async function leftText(str, { face, size, color, width }) {
+  const buf = await sharp({
+    text: { text: `<span foreground="${color}">${escape(str)}</span>`, fontfile: face.file, font: `${face.family} ${size}`, width, align: 'left', rgba: true, wrap: 'word', dpi: 72 },
+  }).png().toBuffer()
+  const { width: w, height: h } = await sharp(buf).metadata()
+  return { buf, w, h }
+}
+
+async function christmasQuoteCard({ kind, label, quote, by }) {
+  const t = XMAS[kind] || XMAS.verse
+  // Snow dots, the same every time for the same quote.
+  let seed = [...String(quote)].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7)
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) >>> 0) % 10000) / 10000
+  const dots = Array.from({ length: 60 }, () => `<circle cx="${Math.round(rnd() * SIZE)}" cy="${Math.round(rnd() * SIZE)}" r="${(2 + rnd() * 5).toFixed(1)}"/>`).join('')
+  const background = Buffer.from(
+    `<svg width="${SIZE}" height="${SIZE}" xmlns="http://www.w3.org/2000/svg">
+      <defs><linearGradient id="g" x1="0" y1="0" x2="0.45" y2="1"><stop offset="0" stop-color="${t.bg[0]}"/><stop offset="1" stop-color="${t.bg[1]}"/></linearGradient></defs>
+      <rect width="100%" height="100%" fill="url(#g)"/>
+      <g fill="${t.snow}" fill-opacity="${t.snowOpacity}">${dots}</g>
+    </svg>`
+  )
+  const layers = []
+  const left = 80
+
+  // The tree / snowman standing on the bottom right.
+  const deco = await sitePicture(`/christmas/${t.deco}`, 400, 640)
+  if (deco) layers.push({ input: deco.buf, left: SIZE - deco.w - 20, top: SIZE - deco.h })
+  const textWidth = deco ? 560 : 920
+
+  // Red ribbon with the label.
+  const labelImg = await text(label.toUpperCase(), { face: SANS_BOLD, size: 26, color: '#ffffff', width: 800, spacing: 2 })
+  const rw = labelImg.w + 56
+  const ribbon = Buffer.from(
+    `<svg width="${rw + 30}" height="80" xmlns="http://www.w3.org/2000/svg">
+      <defs><linearGradient id="r" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ef2b2b"/><stop offset="1" stop-color="#c4121a"/></linearGradient>
+      <filter id="s"><feDropShadow dx="0" dy="5" stdDeviation="7" flood-color="#c4121a" flood-opacity="0.45"/></filter></defs>
+      <rect x="4" y="6" width="${rw}" height="54" rx="27" fill="url(#r)" filter="url(#s)"/>
+    </svg>`
+  )
+  layers.push({ input: ribbon, left: left - 4, top: 74 })
+  layers.push({ input: labelImg.buf, left: left + 24, top: Math.round(74 + 6 + 27 - labelImg.h / 2) })
+
+  // Quote: as big as fits, read from the left.
+  const regionTop = 190
+  const regionBottom = 820
+  const byImg = by ? await leftText(`— ${by}`, { face: SANS_BOLD, size: 32, color: t.text, width: textWidth }) : null
+  const gap = byImg ? 40 : 0
+  let quoteImg
+  for (let size = 64; size >= 30; size -= 4) {
+    quoteImg = await leftText(`“${quote}”`, { face: SERIF, size, color: t.text, width: textWidth })
+    if (quoteImg.h + gap + (byImg?.h || 0) <= regionBottom - regionTop) break
+  }
+  const block = quoteImg.h + gap + (byImg?.h || 0)
+  const top = Math.round(regionTop + (regionBottom - regionTop - block) / 2)
+  layers.push({ input: quoteImg.buf, left, top })
+  if (byImg) layers.push({ input: byImg.buf, left, top: top + quoteImg.h + gap })
+
+  const footer = await leftText(`${HANDLE}\n${config.siteUrl.replace(/^https?:\/\//, '')}`, { face: SANS, size: 24, color: t.soft, width: textWidth })
+  layers.push({ input: footer.buf, left, top: SIZE - 60 - footer.h })
+
+  return sharp(background).composite(layers).png().toBuffer()
+}
+
+// kind: 'verse' | 'tip'. Returns a PNG buffer. Christmas look in season.
 export async function quoteCard({ kind, label, quote, by }) {
+  if (isChristmasSeason()) {
+    try {
+      return await christmasQuoteCard({ kind, label, quote, by })
+    } catch (err) {
+      console.error('Christmas card could not be drawn, using the usual one:', err.message)
+    }
+  }
   const t = THEMES[kind] || THEMES.verse
   const background = Buffer.from(
     `<svg width="${SIZE}" height="${SIZE}" xmlns="http://www.w3.org/2000/svg">
