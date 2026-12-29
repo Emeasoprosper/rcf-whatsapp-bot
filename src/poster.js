@@ -424,7 +424,9 @@ export async function maybeMorningPost(getSock, { test = false } = {}) {
 // ---------- Book of the day ----------
 
 // Books featured lately, so the same one doesn't come back for a long while.
-const FEATURED_MEMORY = 60
+const FEATURED_MEMORY = 200
+// Uploads this recent that were never featured go first.
+const NEW_DAYS = 45
 
 const FEATURED_FALLBACKS = [
   (r) => `*This one could change how you see this season of your life* 👀\n\nI've been telling people about it all week. Short, practical and straight to the point, the kind of read you finish and immediately want to share 🔥\n\nOpen it today, thank me later 😄`,
@@ -451,10 +453,16 @@ async function prepareFeatured() {
   const all = (await featuredCandidates()).filter((r) => !r.fromWeb && !r.academic && r.forEveryone)
   if (all.length === 0) console.log('[featured] No library book fits Book of the day (needs a cover and a non-academic category).')
   const fresh = all.filter((r) => !history.includes(r.id))
-  const pool = (fresh.length ? fresh : all).slice(0, 8)
+  // Newest uploads first: anything added in the last NEW_DAYS that was never
+  // featured goes out before the old favourites, newest first. Otherwise the
+  // best few not featured lately, shuffled. When every book has had a turn,
+  // the one featured longest ago (never the same top few again and again).
+  const newest = fresh.filter((r) => r.createdAt > Date.now() - NEW_DAYS * 86400000).sort((a, b) => b.createdAt - a.createdAt)
+  let pool
+  if (newest.length) pool = newest.slice(0, 4)
+  else if (fresh.length) pool = fresh.slice(0, 8).sort(() => Math.random() - 0.5)
+  else pool = [...all].sort((a, b) => history.indexOf(b.id) - history.indexOf(a.id)).slice(0, 4)
   if (pool.length === 0) return null
-  // Shuffle the best few, then take the first one whose cover downloads.
-  pool.sort(() => Math.random() - 0.5)
 
   for (const resource of pool.slice(0, 4)) {
     let cover

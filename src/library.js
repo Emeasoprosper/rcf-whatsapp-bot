@@ -57,8 +57,9 @@ const FOR_EVERYONE =
 // rather than uploaded to the library; Book of the day leaves those out.
 export async function featuredCandidates() {
   const lists = await Promise.all(
-    ['popular', 'recent'].map((sort) =>
-      fetchJson(`${config.backendUrl}/api/resources?sort=${sort}&pageSize=50`, config.searchTimeoutMs).catch(() => ({ items: [] }))
+    // The 100 newest too, so fresh uploads always get a chance.
+    ['sort=popular', 'sort=recent', 'sort=recent&page=2'].map((q) =>
+      fetchJson(`${config.backendUrl}/api/resources?${q}&pageSize=50`, config.searchTimeoutMs).catch(() => ({ items: [] }))
     )
   )
   const seen = new Set()
@@ -92,6 +93,7 @@ export async function featuredCandidates() {
         forEveryone: FOR_EVERYONE.test(topics) && !['audio', 'video'].includes(r.type),
         fromWeb: Boolean(r.external_licence),
         licence: r.external_licence || null,
+        createdAt: r.created_at ? new Date(r.created_at).getTime() || 0 : 0,
         score,
       }
     })

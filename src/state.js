@@ -33,19 +33,29 @@ export function getState(key, fallback) {
   return state[key] ?? fallback
 }
 
+// Saves go one after another, each writing the latest state, so an older
+// copy can never land last and make him forget what he already posted.
+let saving = Promise.resolve()
+let saveQueued = false
+
 export function setState(key, value) {
   state[key] = value
-  const json = JSON.stringify(state, null, 2)
   if (process.env.DATABASE_URL) {
-    getPool()
-      .query(
-        `INSERT INTO whatsapp_auth (key, value) VALUES ($1, $2)
-         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
-        [DB_KEY, json]
-      )
-      .catch((err) => console.error('Could not save bot state:', err.message))
+    if (saveQueued) return
+    saveQueued = true
+    saving = saving.then(() => {
+      saveQueued = false
+      return getPool()
+        .query(
+          `INSERT INTO whatsapp_auth (key, value) VALUES ($1, $2)
+           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
+          [DB_KEY, JSON.stringify(state, null, 2)]
+        )
+        .catch((err) => console.error('Could not save bot state:', err.message))
+    })
     return
   }
+  const json = JSON.stringify(state, null, 2)
   try {
     writeFileSync(STATE_FILE, json)
   } catch (err) {
