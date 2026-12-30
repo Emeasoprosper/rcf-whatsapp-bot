@@ -34,20 +34,30 @@ const GROUP_REFRESH_MS = 60 * 1000
 const MISSED_MAX_MS = 3 * 24 * 60 * 60 * 1000
 const JUST_NOW_MS = 10 * 60 * 1000
 
-let waVersionPromise
+// WhatsApp refuses an out-of-date WhatsApp Web version with code 405
+// ("Connection Failure") before any QR is shown. Baileys' bundled version goes
+// stale, so when the latest can't be fetched we use the newest version known
+// to work (checked 31 Dec 2026), or WA_VERSION from the host's settings
+// (e.g. 2.3000.1061147668) if this ever happens again.
+const KNOWN_GOOD_WA_VERSION = [2, 3000, 1061147668]
+let waVersion = null
+let refused = 0 // 405s in a row
+
+const newer = (a, b) => (a[2] >= b[2] ? a : b)
 
 async function getWaVersion() {
-  if (!waVersionPromise) {
-    waVersionPromise = fetchLatestWaWebVersion({ signal: AbortSignal.timeout(10000) }).then(({ version, isLatest, error }) => {
-      if (isLatest) {
-        console.log(`Using latest WhatsApp Web version ${version.join('.')}`)
-      } else {
-        console.warn(`Could not fetch latest WhatsApp Web version${error?.message ? `: ${error.message}` : ''}; using bundled Baileys version ${version.join('.')}`)
-      }
-      return version
-    })
+  const forced = String(process.env.WA_VERSION || '').trim().split('.').map(Number)
+  if (forced.length === 3 && forced.every((n) => Number.isInteger(n) && n > 0)) return forced
+  if (waVersion) return waVersion
+  const { version, isLatest, error } = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(10000) })
+  if (isLatest) {
+    console.log(`Using latest WhatsApp Web version ${version.join('.')}`)
+    waVersion = version // only a fetched version is remembered; a failed fetch is tried again next time
+    return version
   }
-  return waVersionPromise
+  const fallback = newer(version, KNOWN_GOOD_WA_VERSION)
+  console.warn(`Could not fetch latest WhatsApp Web version${error?.message ? `: ${error.message}` : ''}; using ${fallback.join('.')}`)
+  return fallback
 }
 
 const announcedGroups = new Set()
@@ -652,6 +662,7 @@ async function start() {
     }
 
     if (connection === 'open') {
+      refused = 0
       fs.rmSync(QR_FILE, { force: true })
       currentSock = sock
       // For the "DM me" link when business comes up in a group.
@@ -688,7 +699,15 @@ async function start() {
         return
       }
       setStatus('connecting')
-      const delay = code === DisconnectReason.restartRequired ? 0 : 5000
+      // 405: WhatsApp refused this version. Fetch it again next time, and back
+      // off (5s, 10s, 20s… up to a minute) instead of retrying every 5 seconds.
+      if (code === 405) {
+        refused += 1
+        waVersion = null
+      } else {
+        refused = 0
+      }
+      const delay = code === DisconnectReason.restartRequired ? 0 : Math.min(5000 * 2 ** Math.max(refused - 1, 0), 60000)
       const reason = lastDisconnect?.error?.output?.payload?.message || lastDisconnect?.error?.message || 'unknown reason'
       const location = lastDisconnect?.error?.data?.location
       console.log(`Connection closed (code ${code ?? 'unknown'}, reason ${reason}${location ? `, location ${location}` : ''}). Reconnecting...`)
